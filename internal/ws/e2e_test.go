@@ -3,6 +3,7 @@ package ws_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/hamologist/rps-backend/internal/httpapi"
 	"github.com/hamologist/rps-backend/internal/hub"
 	"github.com/hamologist/rps-backend/internal/store"
+	"github.com/hamologist/rps-backend/internal/sweeper"
 	"github.com/hamologist/rps-backend/internal/ws"
 )
 
@@ -26,20 +28,29 @@ const waitFor = 3 * time.Second
 var t0 = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
 type env struct {
-	t     *testing.T
-	srv   *httptest.Server
-	store *store.Store
-	clock *clock.Fake
+	t       *testing.T
+	srv     *httptest.Server
+	store   *store.Store
+	clock   *clock.Fake
+	sweeper *sweeper.Sweeper
 }
 
 type envOpts struct {
 	authTimeout time.Duration
+	playerTTL   time.Duration
+	gameTTL     time.Duration
 }
 
 func newEnv(t *testing.T, o envOpts) *env {
 	t.Helper()
 	if o.authTimeout == 0 {
 		o.authTimeout = 10 * time.Second
+	}
+	if o.playerTTL == 0 {
+		o.playerTTL = 24 * time.Hour
+	}
+	if o.gameTTL == 0 {
+		o.gameTTL = 24 * time.Hour
 	}
 	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "e2e.db"))
 	if err != nil {
@@ -60,6 +71,7 @@ func newEnv(t *testing.T, o envOpts) *env {
 	})
 	return &env{
 		t: t, srv: srv, store: st, clock: clk,
+		sweeper: &sweeper.Sweeper{Store: st, Hub: h, Clock: clk, Logger: log, PlayerTTL: o.playerTTL, GameTTL: o.gameTTL, Interval: time.Hour},
 	}
 }
 
@@ -611,4 +623,72 @@ func TestAuthTimeout(t *testing.T) {
 	ok.auth(e.player("gina"))
 	time.Sleep(200 * time.Millisecond)
 	ok.quiet()
+}
+
+func TestPlayerExpiry(t *testing.T) {
+	e := newEnv(t, envOpts{})
+	host, guest, hp, gp, g := setup(t, e)
+
+	e.clock.Advance(20 * time.Hour)
+	guest.ok("game::move", map[string]string{"move": "ROCK"}) // keeps guest + game fresh
+	guest.state()
+	host.state()
+
+	e.clock.Advance(5 * time.Hour) // host idle 25h, guest 5h
+	if err := e.sweeper.SweepOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	host.expectClose(hub.ClosePlayerExpired)
+	var closed struct{ Reason, By string }
+	guest.expect("game::closed").decode(t, &closed)
+	if closed.Reason != "player_expired" || closed.By != "HOST" {
+		t.Fatalf("closed %+v", closed)
+	}
+	if s := guest.state(); s.Status != "CLOSED" {
+		t.Fatalf("final %+v", s)
+	}
+	guest.fail("game::move", map[string]string{"move": "ROCK"}, "not_in_game")
+
+	ctx := context.Background()
+	if _, err := e.store.GetPlayer(ctx, hp.id); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("host not deleted: %v", err)
+	}
+	if _, err := e.store.GetPlayer(ctx, gp.id); err != nil {
+		t.Fatalf("guest deleted: %v", err)
+	}
+	stored, err := e.store.GetGame(ctx, g.id)
+	if err != nil || stored.Status != "CLOSED" || stored.HostPlayerID != "" ||
+		!stored.LastActiveAt.Equal(t0.Add(20*time.Hour)) {
+		t.Fatalf("game after expiry: %+v %v", stored, err)
+	}
+
+	// The expired player's credentials no longer work.
+	c := e.dial()
+	c.fail("player::authenticate", map[string]string{"player_id": hp.id, "player_secret": hp.secret}, "invalid_credentials")
+	// Guest can still see the closed game is closed.
+	guest.fail("game::connect", map[string]string{"game_id": g.id, "game_secret": g.secret}, "game_closed")
+}
+
+func TestGameExpiry(t *testing.T) {
+	e := newEnv(t, envOpts{gameTTL: time.Hour})
+	host, guest, hp, _, g := setup(t, e)
+
+	e.clock.Advance(30 * time.Minute)
+	if err := e.sweeper.SweepOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	host.quiet()
+
+	e.clock.Advance(time.Hour)
+	if err := e.sweeper.SweepOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	host.expectClose(hub.CloseGameExpired)
+	guest.expectClose(hub.CloseGameExpired)
+	if _, err := e.store.GetGame(context.Background(), g.id); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("game not deleted: %v", err)
+	}
+	if _, err := e.store.GetPlayer(context.Background(), hp.id); err != nil {
+		t.Fatalf("player should survive game expiry: %v", err)
+	}
 }
