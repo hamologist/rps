@@ -151,9 +151,24 @@ func (a *api) createPlayer(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-type createGameRequest struct {
+type playerCredentials struct {
 	PlayerID     string `json:"player_id"`
 	PlayerSecret string `json:"player_secret"`
+}
+
+// authPlayer loads the player named by creds and checks its secret. On
+// failure it writes the error response and returns ok=false.
+func (a *api) authPlayer(w http.ResponseWriter, r *http.Request, creds playerCredentials) (store.Player, bool) {
+	p, err := a.store.GetPlayer(r.Context(), creds.PlayerID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		a.internal(w, "load player", err)
+		return store.Player{}, false
+	}
+	if err != nil || !store.VerifySecret(creds.PlayerSecret, p.SecretHash) {
+		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid player credentials")
+		return store.Player{}, false
+	}
+	return p, true
 }
 
 type createGameResponse struct {
@@ -162,17 +177,12 @@ type createGameResponse struct {
 }
 
 func (a *api) createGame(w http.ResponseWriter, r *http.Request) {
-	var req createGameRequest
+	var req playerCredentials
 	if !decodeBody(w, r, &req) {
 		return
 	}
-	p, err := a.store.GetPlayer(r.Context(), req.PlayerID)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		a.internal(w, "load player", err)
-		return
-	}
-	if err != nil || !store.VerifySecret(req.PlayerSecret, p.SecretHash) {
-		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid player credentials")
+	p, ok := a.authPlayer(w, r, req)
+	if !ok {
 		return
 	}
 	secret, hash := store.NewSecret()
