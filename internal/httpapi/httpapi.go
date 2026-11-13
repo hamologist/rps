@@ -1,4 +1,5 @@
-// Package httpapi serves the REST endpoints: /players, /games and /healthz.
+// Package httpapi serves the REST endpoints: /players, /players/verify, /games
+// and /healthz.
 package httpapi
 
 import (
@@ -43,12 +44,13 @@ func New(o Options) http.Handler {
 
 	apiMux := http.NewServeMux()
 	apiMux.HandleFunc("POST /players", a.createPlayer)
+	apiMux.HandleFunc("POST /players/verify", a.verifyPlayer)
 	apiMux.HandleFunc("POST /games", a.createGame)
 	apiMux.HandleFunc("GET /healthz", a.healthz)
 	cors := corsMiddleware(o.AllowedOrigins, apiMux)
 
 	root := http.NewServeMux()
-	for _, p := range []string{"/players", "/games", "/healthz"} {
+	for _, p := range []string{"/players", "/players/verify", "/games", "/healthz"} {
 		root.Handle(p, cors)
 	}
 	if o.WS != nil {
@@ -169,6 +171,34 @@ func (a *api) authPlayer(w http.ResponseWriter, r *http.Request, creds playerCre
 		return store.Player{}, false
 	}
 	return p, true
+}
+
+type verifyPlayerResponse struct {
+	ID            string `json:"id"`
+	Discriminator int    `json:"discriminator"`
+	DisplayName   string `json:"display_name"`
+}
+
+// verifyPlayer checks a player's credentials and, like player::authenticate,
+// counts as activity.
+func (a *api) verifyPlayer(w http.ResponseWriter, r *http.Request) {
+	var req playerCredentials
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	p, ok := a.authPlayer(w, r, req)
+	if !ok {
+		return
+	}
+	if err := a.store.TouchPlayer(r.Context(), p.ID, a.clock.Now()); err != nil {
+		a.internal(w, "touch player", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, verifyPlayerResponse{
+		ID:            p.ID,
+		Discriminator: p.Discriminator,
+		DisplayName:   p.DisplayName(),
+	})
 }
 
 type createGameResponse struct {

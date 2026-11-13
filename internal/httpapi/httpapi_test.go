@@ -19,6 +19,13 @@ import (
 
 func newServer(t *testing.T, origins ...string) (*httptest.Server, *store.Store) {
 	t.Helper()
+	srv, st, _ := newServerWithClock(t, origins...)
+	return srv, st
+}
+
+func newServerWithClock(t *testing.T, origins ...string) (*httptest.Server, *store.Store, *clock.Fake) {
+	t.Helper()
+	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "api.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -26,12 +33,12 @@ func newServer(t *testing.T, origins ...string) (*httptest.Server, *store.Store)
 	t.Cleanup(func() { st.Close() })
 	srv := httptest.NewServer(New(Options{
 		Store:          st,
-		Clock:          clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
+		Clock:          clk,
 		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 		AllowedOrigins: origins,
 	}))
 	t.Cleanup(srv.Close)
-	return srv, st
+	return srv, st, clk
 }
 
 func post(t *testing.T, url, body string) (*http.Response, map[string]any) {
@@ -122,6 +129,49 @@ func TestCreateGame(t *testing.T) {
 	}
 }
 
+func TestVerifyPlayer(t *testing.T) {
+	srv, st, clk := newServerWithClock(t)
+	_, p := post(t, srv.URL+"/players", `{"username":"alice"}`)
+	id, secret := p["id"].(string), p["secret"].(string)
+
+	for _, body := range []string{
+		`{"player_id":"` + id + `","player_secret":"wrong"}`,
+		`{"player_id":"nope","player_secret":"` + secret + `"}`,
+		`{}`,
+	} {
+		resp, out := post(t, srv.URL+"/players/verify", body)
+		if resp.StatusCode != http.StatusUnauthorized || errCode(out) != "invalid_credentials" {
+			t.Errorf("%s: %d %v", body, resp.StatusCode, out)
+		}
+	}
+	if resp, out := post(t, srv.URL+"/players/verify", `{`); resp.StatusCode != http.StatusBadRequest || errCode(out) != "bad_request" {
+		t.Errorf("malformed: %d %v", resp.StatusCode, out)
+	}
+
+	clk.Advance(time.Hour)
+	resp, out := post(t, srv.URL+"/players/verify", `{"player_id":"`+id+`","player_secret":"`+secret+`"}`)
+	if resp.StatusCode != http.StatusOK || out["id"] != id || out["display_name"] != p["display_name"] ||
+		out["discriminator"] != p["discriminator"] {
+		t.Fatalf("%d %v", resp.StatusCode, out)
+	}
+	if _, leaked := out["secret"]; leaked {
+		t.Fatalf("response leaks secret: %v", out)
+	}
+	got, err := st.GetPlayer(context.Background(), id)
+	if err != nil || !got.LastActiveAt.Equal(clk.Now()) {
+		t.Fatalf("last_active_at %v, want %v (err %v)", got.LastActiveAt, clk.Now(), err)
+	}
+
+	// An expired (deleted) player no longer verifies.
+	if err := st.DeletePlayer(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	resp, out = post(t, srv.URL+"/players/verify", `{"player_id":"`+id+`","player_secret":"`+secret+`"}`)
+	if resp.StatusCode != http.StatusUnauthorized || errCode(out) != "invalid_credentials" {
+		t.Fatalf("deleted player: %d %v", resp.StatusCode, out)
+	}
+}
+
 func TestHealthz(t *testing.T) {
 	srv, st := newServer(t)
 	resp, err := http.Get(srv.URL + "/healthz")
@@ -149,13 +199,15 @@ func TestHealthz(t *testing.T) {
 
 func TestMethodNotAllowed(t *testing.T) {
 	srv, _ := newServer(t)
-	resp, err := http.Get(srv.URL + "/players")
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusMethodNotAllowed {
-		t.Fatalf("status %d", resp.StatusCode)
+	for _, path := range []string{"/players", "/players/verify"} {
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("%s: status %d", path, resp.StatusCode)
+		}
 	}
 }
 
@@ -182,6 +234,11 @@ func TestCORS(t *testing.T) {
 		resp.Header.Get("Access-Control-Allow-Headers") != "Content-Type" ||
 		resp.Header.Get("Vary") != "Origin" {
 		t.Fatalf("allowed preflight: %d %v", resp.StatusCode, resp.Header)
+	}
+
+	resp = preflight(t, srv.URL+"/players/verify", "http://localhost:5173")
+	if resp.StatusCode != http.StatusNoContent || resp.Header.Get("Access-Control-Allow-Origin") != "http://localhost:5173" {
+		t.Fatalf("verify preflight: %d %v", resp.StatusCode, resp.Header)
 	}
 
 	resp = preflight(t, srv.URL+"/games", "http://evil.example")
