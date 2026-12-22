@@ -168,20 +168,14 @@ func (h *Hub) connect(ctx context.Context, c *Conn, requestID string, raw json.R
 	if err != nil {
 		return err
 	}
-	if g.Status == rules.StatusClosed {
-		return rules.ErrGameClosed
-	}
 	playerID := h.playerOf(c)
 
-	// Leave any other game first; that game is not closed.
+	// Hold the current game's lock too, so that switching games is atomic: c
+	// only leaves its current game once it has a seat in the new one.
 	h.mu.Lock()
 	current := c.gameID
 	h.mu.Unlock()
-	if current != "" && current != g.ID {
-		h.detach(c, true)
-	}
-
-	unlock := h.lockGame(g.ID)
+	unlock := h.lockGames(g.ID, current)
 	defer unlock()
 
 	if g, err = h.loadGameWithSecret(ctx, p.GameID, p.GameSecret); err != nil {
@@ -204,10 +198,20 @@ func (h *Hub) connect(ctx context.Context, c *Conn, requestID string, raw json.R
 		return err
 	}
 
+	// Only c's own actions attach it, so since current was read c can have been
+	// detached but not moved to a third game.
 	h.mu.Lock()
 	wasAttached := c.gameID == g.ID
+	var left []*Conn
+	leftSeat := c.seat
+	if !wasAttached && h.detachLocked(c) {
+		left = h.attachedLocked(current)
+	}
 	h.attachLocked(c, g.ID, seat)
 	h.mu.Unlock()
+	for _, o := range left {
+		o.send("game::opponent_disconnected", "", seatPayload{Seat: leftSeat})
+	}
 
 	v, err := h.view(ctx, g)
 	if err != nil {

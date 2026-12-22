@@ -4,7 +4,7 @@
 //
 // Lock order: a game lock (lockGame) is always acquired before h.mu, and h.mu
 // is only held for brief map operations. Never acquire a game lock while
-// holding h.mu.
+// holding h.mu. Code that needs two game locks must take them with lockGames.
 package hub
 
 import (
@@ -113,6 +113,23 @@ func (h *Hub) lockGame(id string) func() {
 			delete(h.locks, id)
 		}
 		h.mu.Unlock()
+	}
+}
+
+// lockGames acquires the locks of up to two games in a fixed order, so that
+// concurrent callers cannot deadlock. Empty and duplicate IDs are ignored.
+func (h *Hub) lockGames(a, b string) func() {
+	if a > b {
+		a, b = b, a
+	}
+	if a == "" || a == b {
+		return h.lockGame(b)
+	}
+	unlockA := h.lockGame(a)
+	unlockB := h.lockGame(b)
+	return func() {
+		unlockB()
+		unlockA()
 	}
 }
 

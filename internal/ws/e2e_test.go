@@ -614,6 +614,22 @@ func TestSwitchGames(t *testing.T) {
 	host.state()
 }
 
+// A rejected game::connect must leave the connection attached to its current
+// game, without the opponent there noticing anything.
+func TestFailedSwitchKeepsCurrentGame(t *testing.T) {
+	e := newEnv(t, envOpts{})
+	_, _, _, _, full := setup(t, e)
+	host, guest, _, _, _ := setup(t, e)
+
+	guest.fail("game::connect", map[string]string{"game_id": full.id, "game_secret": full.secret}, "game_full")
+	host.quiet()
+
+	guest.ok("game::move", map[string]string{"move": "ROCK"})
+	if s := host.state(); !s.Guest.Connected || !s.Guest.LockedIn {
+		t.Fatalf("host view after failed switch: %+v", s.Guest)
+	}
+}
+
 func TestAuthTimeout(t *testing.T) {
 	e := newEnv(t, envOpts{authTimeout: 100 * time.Millisecond})
 	c := e.dial()
