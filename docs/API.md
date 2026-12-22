@@ -17,11 +17,11 @@ How to build a client for the RPS backend. To run or configure a server, see the
 
 ## Quick start
 
-You create players and games over HTTP, then play over a WebSocket. This script does all of it, playing one round as both players. Start a server on port 8080, save the script as `play.mjs`, and run `node play.mjs` (Node.js 22 or newer, no packages needed).
+You create players and games over HTTP, then play over a WebSocket. This script does all of it, playing one round as both players. [Start a server](../README.md#development) on port 8080, save the script as `play.mjs`, and run `node play.mjs` (Node.js 22 or newer, no packages needed).
 
 ```js
 const HTTP = "http://localhost:8080";
-const WS = "ws://localhost:8080/ws";
+const WS = "ws://localhost:8080/ws/";
 
 async function post(path, body) {
   const res = await fetch(HTTP + path, {
@@ -34,10 +34,10 @@ async function post(path, body) {
   return data;
 }
 
-// Opens a WebSocket and returns a function that sends an action and resolves
+// Opens a WebSocket to a game and returns a function that sends an action and resolves
 // with the payload of its reply. Events go to onEvent.
-async function open(onEvent) {
-  const ws = new WebSocket(WS);
+async function open(gameId, onEvent) {
+  const ws = new WebSocket(WS + gameId);
   const pending = new Map();
   let nextId = 1;
 
@@ -69,11 +69,11 @@ const alice = await post("/players", { username: "alice" });
 const bob = await post("/players", { username: "bob" });
 const game = await post("/games", { player_id: alice.id, player_secret: alice.secret });
 
-// 2. Each player opens a WebSocket, authenticates and connects to the game.
+// 2. Each player opens a WebSocket to the game, authenticates and takes a seat.
 async function join(player, onEvent) {
-  const send = await open(onEvent);
+  const send = await open(game.id, onEvent);
   await send("player::authenticate", { player_id: player.id, player_secret: player.secret });
-  await send("game::connect", { game_id: game.id, game_secret: game.secret });
+  await send("game::connect", { game_secret: game.secret });
   return send;
 }
 
@@ -113,7 +113,7 @@ alice#0007 ROCK vs bob#4120 SCISSORS: HOST_WON
 
 **Credentials.** Players and games each have an `id` and a `secret`. The server returns a secret once, when the player or game is created, and it can't be recovered, so store it. To invite an opponent, send them the game's `id` and `secret`, for example in a link. Anyone who has both can take the guest seat while it's empty.
 
-**Connection.** A player has at most one live WebSocket, and a WebSocket is attached to at most one game. Games are stored on the server, so losing a connection never changes or forfeits a game.
+**Connection.** Each WebSocket belongs to one game, whose ID is in its address. A player has at most one live WebSocket per game, but can play several games at once. Games are stored on the server, so losing a connection never changes or forfeits a game.
 
 ## HTTP API
 
@@ -129,6 +129,8 @@ Check `code` in your client; `message` is for people and may change. Any endpoin
 |---|---|---|
 | 400 | `bad_request` | The body isn't valid JSON, has a field of the wrong type, or is over 4096 bytes |
 | 500 | `internal` | Server error |
+
+Any endpoint can return `429` with code `rate_limited` if you send [too many requests](#limits).
 
 An unknown path (`404`) or wrong method (`405`) returns plain text, not JSON.
 
@@ -181,8 +183,10 @@ Creates a game with the caller as host. The request body and the `401` error are
 Returns `201`:
 
 ```json
-{ "id": "a03e9d1b-…", "secret": "Xh2PqLr0…" }
+{ "id": "9f2c41…", "secret": "Xh2PqLr0…" }
 ```
+
+Treat the `id` as an opaque string. It is 64 characters long.
 
 This doesn't attach the host to the game. They still need to send [`game::connect`](#gameconnect), like the guest.
 
@@ -191,14 +195,14 @@ This doesn't attach the host to the game. They still need to send [`game::connec
 Checks a game's credentials without needing a player. For example, when someone opens an invite link, you can show who invited them, or that the link no longer works, before they pick a username.
 
 ```json
-{ "game_id": "a03e9d1b-…", "game_secret": "Xh2PqLr0…" }
+{ "game_id": "9f2c41…", "game_secret": "Xh2PqLr0…" }
 ```
 
 Returns `200`:
 
 ```json
 {
-  "id": "a03e9d1b-…",
+  "id": "9f2c41…",
   "status": "WAITING_FOR_GUEST_TO_JOIN",
   "host_display_name": "alice#0007"
 }
@@ -207,7 +211,7 @@ Returns `200`:
 | Field | Notes |
 |---|---|
 | `status` | Where the game is in its [lifecycle](#game-lifecycle). A new player can join only when this is `WAITING_FOR_GUEST_TO_JOIN` |
-| `host_display_name` | `null` if the host's player has expired |
+| `host_display_name` | The name of the player who created the game |
 
 A full or closed game still returns `200`, because its credentials are valid. This doesn't reserve the guest seat, so [`game::connect`](#gameconnect) can still fail if someone else joins first. It also doesn't count as [activity](#expiry).
 
@@ -221,11 +225,13 @@ Returns `200` with `{ "status": "ok" }`, or `503` with code `unavailable` if the
 
 ### Browser clients
 
-A page served from a different origin than the API can only use it if the server's `RPS_ALLOWED_ORIGINS` setting includes that origin. Otherwise the browser blocks HTTP responses, and the WebSocket handshake fails with `403`. Clients that send no `Origin` header, such as most non-browser clients, aren't restricted.
+A page served from a different origin than the API can only use it if the server's `ALLOWED_ORIGINS` setting includes that origin. Otherwise the browser blocks HTTP responses, and the WebSocket handshake fails with `403`. Clients that send no `Origin` header, such as most non-browser clients, aren't restricted.
 
 ## WebSocket protocol
 
-Connect to `/ws`, then send [`player::authenticate`](#playerauthenticate). If you haven't authenticated within 10 seconds, the server closes the connection.
+Connect to `/ws/{game_id}`, then send [`player::authenticate`](#playerauthenticate) and [`game::connect`](#gameconnect). If you haven't authenticated within 10 seconds, the server closes the connection.
+
+If the game doesn't exist or has ended, the connection opens and then closes straight away with [code](#disconnects-and-close-codes) `4006` or `4005`. To play another game, open another WebSocket.
 
 You send **actions**, one JSON object per text frame:
 
@@ -250,18 +256,18 @@ The server sends **replies** to your actions and **events** about things that ha
 - Events never have a `request_id`. Give every action one, and you can tell the two apart.
 - `payload` is always present, and is `{}` when there's nothing to say.
 
-The server pings every 30 seconds and drops connections that don't answer. Most WebSocket libraries answer for you as long as you keep reading.
+The server doesn't send pings. It answers yours, so send them if you need to find out quickly that a connection is dead.
 
 ## Actions
 
 | Action | Does | Needs |
 |---|---|---|
 | [`player::authenticate`](#playerauthenticate) | Ties the connection to a player | |
-| [`game::connect`](#gameconnect) | Joins or returns to a game | Authentication |
-| [`game::move`](#gamemove) | Locks in a move | An attached game |
-| [`game::rematch`](#gamerematch) | Asks for another round, or accepts one | An attached game |
-| [`game::rematch_decline`](#gamerematch_decline) | Turns down a rematch | An attached game |
-| [`game::leave`](#gameleave) | Ends the game for both players | An attached game |
+| [`game::connect`](#gameconnect) | Takes a seat in the game, or returns to it | Authentication |
+| [`game::move`](#gamemove) | Locks in a move | A seat |
+| [`game::rematch`](#gamerematch) | Asks for another round, or accepts one | A seat |
+| [`game::rematch_decline`](#gamerematch_decline) | Turns down a rematch | A seat |
+| [`game::leave`](#gameleave) | Ends the game for both players | A seat |
 
 The errors listed under each action are in addition to the [general ones](#websocket-errors). Unless noted, the `::ok` payload is `{}`.
 
@@ -273,25 +279,24 @@ The errors listed under each action are in addition to the [general ones](#webso
 
 The reply payload has the player's `player_id` and `display_name`.
 
-If the player already has another connection, that one receives `connection::replaced` and is closed with code `4000`. Authenticating doesn't return you to a game you were in; send `game::connect` for that.
+If the player already has another connection to this game, that one receives `connection::replaced` and is closed with code `4000`. Authenticating doesn't return you to your seat; send `game::connect` for that.
 
 **Errors:** `invalid_credentials`, `already_authenticated`
 
 ### `game::connect`
 
 ```json
-{ "game_id": "a03e9d1b-…", "game_secret": "Xh2PqLr0…" }
+{ "game_secret": "Xh2PqLr0…" }
 ```
 
 The reply payload is a [game snapshot](#game-snapshot).
 
 - If you're already the host or guest, you return to your seat. This is how you resume after a disconnect.
 - If you're new and the guest seat is empty, you become the guest and the game becomes `ACTIVE`.
-- If you were attached to a different game, you're detached from it. That game stays open, and you can return to it later.
 
-Connecting to the game you're already attached to just returns a fresh snapshot.
+If you already have your seat, this just returns a fresh snapshot.
 
-**Errors:** `invalid_game_credentials`, `game_full`, `game_closed`
+**Errors:** `invalid_game_credentials`, `game_full`
 
 ### `game::move`
 
@@ -319,7 +324,7 @@ No payload. Turns down your opponent's request. The game goes back to `COMPLETE`
 
 ### `game::leave`
 
-No payload. Closes the game permanently for both players. Your connection stays open, so you can connect to another game.
+No payload. Closes the game permanently for both players, and then their connections, with code `4005`.
 
 To step away without ending the game, close the WebSocket instead.
 
@@ -329,10 +334,10 @@ To step away without ending the game, close the WebSocket instead.
 |---|---|---|
 | `game::state` | [Snapshot](#game-snapshot) | The game changed, or your opponent connected |
 | `game::opponent_connected` | `{ "seat": "GUEST" }` | Your opponent connected to the game |
-| `game::opponent_disconnected` | `{ "seat": "GUEST" }` | Your opponent's connection was lost, or they switched to another game |
+| `game::opponent_disconnected` | `{ "seat": "GUEST" }` | Your opponent's connection was lost. If their network vanished without closing it, this can take a while |
 | `game::rematch_requested` | `{ "by": "GUEST" }` | Your opponent asked for a rematch |
 | `game::rematch_declined` | `{ "by": "GUEST" }` | Your opponent declined your rematch |
-| `game::closed` | `{ "reason": "left", "by": "GUEST" }` | Your opponent left (`left`) or their player expired (`player_expired`). You're no longer attached to the game |
+| `game::closed` | `{ "reason": "left", "by": "GUEST" }` | Your opponent left. `reason` is always `left`. Your connection is about to close |
 | `connection::replaced` | `{}` | Your player authenticated on another connection. This one is about to close |
 
 `seat` and `by` are always your opponent's seat.
@@ -345,7 +350,7 @@ A snapshot is the full state of a game as one player sees it. This is Alice's vi
 
 ```json
 {
-  "game_id": "a03e9d1b-…",
+  "game_id": "9f2c41…",
   "status": "ACTIVE",
   "game_state": "WAITING_FOR_MOVES",
   "you": "HOST",
@@ -406,7 +411,7 @@ Your opponent's `move` is hidden while the game is `ACTIVE`, so use `locked_in` 
              └──────────────────────┘
 ```
 
-A game in any of these states becomes `CLOSED` when a player leaves or [expires](#expiry). A closed game can't be reopened or connected to.
+A game in any of these states becomes `CLOSED` when a player leaves. A closed game can't be reopened or connected to.
 
 ## WebSocket errors
 
@@ -414,7 +419,7 @@ A game in any of these states becomes `CLOSED` when a player leaves or [expires]
 { "type": "error", "request_id": "3", "payload": { "code": "already_locked_in", "message": "..." } }
 ```
 
-As with HTTP, check `code`, not `message`. An error never closes the connection.
+As with HTTP, check `code`, not `message`. An error doesn't close the connection.
 
 These can be returned for any action:
 
@@ -423,7 +428,7 @@ These can be returned for any action:
 | `bad_request` | The message isn't a text frame holding a valid JSON object with an `action`, or a payload has the wrong type. There may be no `request_id` in the reply |
 | `unknown_action` | There's no such action |
 | `not_authenticated` | You need to send `player::authenticate` first |
-| `not_in_game` | The action needs an attached game. Your game may have just been closed |
+| `not_in_game` | You need to send `game::connect` first |
 | `internal` | Server error |
 
 These are specific to certain actions:
@@ -432,9 +437,8 @@ These are specific to certain actions:
 |---|---|
 | `invalid_credentials` | The player secret is wrong, or the player doesn't exist or has expired |
 | `already_authenticated` | This connection already has a player. Open another to switch players |
-| `invalid_game_credentials` | The game secret is wrong, or the game doesn't exist or has expired |
+| `invalid_game_credentials` | The game secret is wrong |
 | `game_full` | Two other players hold the seats |
-| `game_closed` | The game has ended |
 | `invalid_move` | `move` is missing or isn't one of the three allowed values |
 | `already_locked_in` | You've already moved this round |
 | `rematch_already_issued` | You've already asked, and your opponent hasn't answered |
@@ -442,34 +446,34 @@ These are specific to certain actions:
 
 ## Disconnects and close codes
 
-To resume after losing a connection, open a new one, send `player::authenticate`, then `game::connect` with the same game credentials. The snapshot in the reply includes anything you missed.
+To resume after losing a connection, open a new one to the same game, then send `player::authenticate` and `game::connect` again. The snapshot in the reply includes anything you missed.
 
 | Code | Meaning | What to do |
 |---|---|---|
-| `1000` | Normal close, including a server shutdown | Reconnect, waiting longer after each failed attempt |
-| `1006` | Connection lost. Your WebSocket library reports this itself; the server doesn't send it | Same as `1000` |
+| `1006` | Connection lost, which includes server updates. Your WebSocket library reports this itself; the server doesn't send it | Reconnect, waiting longer after each failed attempt |
 | `1009` | You sent a message over 4096 bytes | Fix the client |
-| `4000` | The player connected somewhere else | Don't reconnect automatically, or the two connections will keep replacing each other |
+| `4000` | The player connected to this game somewhere else | Don't reconnect automatically, or the two connections will keep replacing each other |
 | `4001` | You didn't authenticate in time | Reconnect and authenticate straight away |
 | `4002` | The player expired | Create a new player |
-| `4003` | The game you were attached to expired | Reconnect, then create or join another game |
-| `4004` | You read messages too slowly, and more than 32 were waiting | Reconnect, and keep reading from the socket |
+| `4003` | The game expired | Create or join another game |
+| `4005` | The game has ended | Create or join another game |
+| `4006` | The game doesn't exist, or it expired | Check the game's `id`, or create or join another game |
 
 ## Expiry
 
-Players and games are deleted after 24 hours without activity. For a player, activity means a successful `POST /players/verify`, `POST /games` or any WebSocket action. For a game, it means any successful `game::` action by either player. `POST /games/verify` doesn't count as activity for the game or its host. **An open connection doesn't count as activity**, so an idle player can expire while connected.
+Players and games are deleted after about 24 hours without activity. For a player, activity means a successful `POST /players/verify`, `POST /games` or any WebSocket action. For a game, it means any successful `game::` action by either player. `POST /games/verify` doesn't count as activity for the game or its host. **An open connection doesn't count as activity** either.
 
-- **When a player expires**, their open games are closed and their connection ends with code `4002`. Opponents who are connected receive `game::closed` with reason `player_expired`.
-- **When a game expires**, connections attached to it end with code `4003`, without a `game::closed` event.
+- **When a player expires**, their credentials stop working, so they can't return to their games. The games aren't closed, and expire by themselves. A connection the player still has open ends with code `4002` the next time they use it.
+- **When a game expires**, its connections end with code `4003`, without a `game::closed` event.
 
 ## Limits
 
-| Limit | Default | Server setting |
-|---|---|---|
-| HTTP body or WebSocket message you send | 4096 bytes | Fixed |
-| Time to authenticate a new WebSocket | 10 seconds | `RPS_AUTH_TIMEOUT` |
-| Time between pings, and to answer one | 30 seconds | `RPS_PING_INTERVAL` |
-| Player inactivity | 24 hours | `RPS_PLAYER_TTL` |
-| Game inactivity | 24 hours | `RPS_GAME_TTL` |
+| Limit | Value |
+|---|---|
+| HTTP body or WebSocket message you send | 4096 bytes |
+| Time to authenticate a new WebSocket | 10 seconds |
+| HTTP requests and new WebSockets per IP address | About 50 in 10 seconds |
+| Player inactivity | 24 hours |
+| Game inactivity | 24 hours |
 
-Settings can differ between servers, so ask whoever runs yours. The server has no rate limits, and the API isn't versioned.
+The API isn't versioned.
