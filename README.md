@@ -1,120 +1,89 @@
 # rps-backend
 
-A Go server that runs Rock-Paper-Scissors games between anonymous, temporary players. Players and games are created over HTTP, all gameplay happens over a WebSocket at `/ws`, and state is stored in SQLite. It runs as a single process with no other services to set up.
+A Rock-Paper-Scissors game server written in Go. Players pick a username, share a game with a friend, and play over a WebSocket, with no accounts or sign-up. It's a single program that keeps its data in a SQLite file, so there's nothing else to set up.
 
-- **Building a client?** Read the [API integration guide](docs/API.md). It covers every endpoint, message, event and error.
-- **Running the server?** Read on.
+**Building a client?** See the [API guide](docs/API.md), which starts with a complete working example.
 
-## Prerequisites
+## Quick start
 
-- Go 1.26
-- A C compiler and C library headers. The SQLite driver ([`mattn/go-sqlite3`](https://github.com/mattn/go-sqlite3)) uses CGO, so builds need `CGO_ENABLED=1`, which is Go's default when a C compiler is on `PATH`. On Debian/Ubuntu: `apt-get install -y gcc libc6-dev`.
-- Docker, for the containerized development and deployment setups (optional).
-
-## Running locally
+With Docker:
 
 ```sh
-go run ./cmd/rps-backend                                  # start the server on :8080
-go run ./cmd/rps-backend -port 9000 -db-path /tmp/rps.db  # override settings with flags
+docker compose -f docker/deploy/compose.yaml up -d --build
 ```
 
-To build a binary instead:
+Or with Go 1.26 and a C compiler, which the SQLite driver needs (on Debian or Ubuntu: `apt-get install gcc libc6-dev`):
+
+```sh
+go run ./cmd/rps-backend
+```
+
+Either way, the server listens on port 8080. Create a player to check that it works:
+
+```sh
+curl -X POST localhost:8080/players -d '{"username":"alice"}'
+```
+
+```json
+{"id":"d18248b9-…","discriminator":6830,"display_name":"alice#6830","secret":"56KjtJcz…"}
+```
+
+## Configuration
+
+Set options with environment variables or command-line flags. If you set both, the flag wins.
+
+| Variable | Flag | Default | Description |
+|---|---|---|---|
+| `RPS_PORT` | `-port` | `8080` | Port to listen on, on all network interfaces |
+| `RPS_DB_PATH` | `-db-path` | `./rps.db` | SQLite file, created if it doesn't exist |
+| `RPS_ALLOWED_ORIGINS` | `-allowed-origins` | *(none)* | Websites that may use the server from a browser, separated by commas, such as `https://rps.example.com`. `*` allows any. Pages on the server's own origin always work |
+| `RPS_PLAYER_TTL` | `-player-ttl` | `24h` | Delete players after this long without activity |
+| `RPS_GAME_TTL` | `-game-ttl` | `24h` | Delete games after this long without activity |
+| `RPS_SWEEP_INTERVAL` | `-sweep-interval` | `1m` | How often to look for expired players and games |
+| `RPS_AUTH_TIMEOUT` | `-auth-timeout` | `10s` | How long a new WebSocket has to authenticate |
+| `RPS_PING_INTERVAL` | `-ping-interval` | `30s` | Time between WebSocket pings, and how long a client has to answer one |
+| `RPS_LOG_LEVEL` | `-log-level` | `info` | `debug`, `info`, `warn` or `error` |
+
+Write durations like `90s`, `15m` or `48h`. The server won't start if a value is invalid.
+
+## Deployment
+
+The Compose file in `docker/deploy` runs the server as a non-root user, restarts it if it fails, checks its health, and keeps the database in the `rps-data` volume. To allow a website to connect, set `RPS_ALLOWED_ORIGINS` in your shell or in `docker/deploy/.env`. For other options, add them under `environment` in the Compose file.
+
+Without Docker, build a binary and run it:
 
 ```sh
 go build -o rps-backend ./cmd/rps-backend
 ./rps-backend
 ```
 
-The binary has two subcommands:
+Before you put a server on the internet:
 
-| Command | What it does |
-|---|---|
-| `rps-backend [serve] [flags]` | Runs the server. `serve` is the default and can be left out |
-| `rps-backend healthcheck [flags]` | Requests `http://127.0.0.1:<port>/healthz` and exits `0` if the server answers `200`, non-zero otherwise. Reads the port from the same settings as `serve`. The Docker images use it as their health check |
+- **Use HTTPS.** The server doesn't handle TLS, and players send their secrets in requests. Put it behind a reverse proxy that does. The proxy needs to support WebSockets and pass on the original `Host` header, or list your site in `RPS_ALLOWED_ORIGINS`.
+- **Limit requests.** The server has no rate limiting, so set that up in the proxy too.
+- **Run one instance.** Live connections are held in memory, so players on different instances wouldn't see each other's moves.
+- **Stop the server before copying the database.** While it's running, recent changes may be in `rps.db-wal` instead of `rps.db`.
 
-The server creates the SQLite database on first start, and applies the schema on every start. The database runs in WAL mode, so `rps.db-wal` and `rps.db-shm` files appear next to it; copy all three together when backing up a stopped server.
-
-On `SIGINT` or `SIGTERM` the server stops accepting connections, closes open WebSockets with code `1000`, and exits.
-
-## Configuration
-
-Each setting is read from an environment variable and can be overridden by a command-line flag. The flag name is the variable name without the `RPS_` prefix, in lowercase-kebab (`RPS_DB_PATH` → `-db-path`). Flags take precedence over environment variables.
-
-| Env var | Flag | Default | Meaning |
-|---|---|---|---|
-| `RPS_PORT` | `-port` | `8080` | Listen port. The server binds all interfaces (`0.0.0.0`) |
-| `RPS_DB_PATH` | `-db-path` | `./rps.db` | SQLite database file |
-| `RPS_ALLOWED_ORIGINS` | `-allowed-origins` | *(empty)* | Comma-separated browser origins allowed to call the server, e.g. `http://localhost:5173`. Empty means same-origin only; `*` allows any origin. Applies to both CORS and the WebSocket origin check |
-| `RPS_PLAYER_TTL` | `-player-ttl` | `24h` | How long a player can be inactive before it is deleted |
-| `RPS_GAME_TTL` | `-game-ttl` | `24h` | How long a game can be inactive before it is deleted |
-| `RPS_SWEEP_INTERVAL` | `-sweep-interval` | `1m` | How often expired players and games are removed |
-| `RPS_AUTH_TIMEOUT` | `-auth-timeout` | `10s` | How long a new WebSocket has to authenticate before it is closed |
-| `RPS_PING_INTERVAL` | `-ping-interval` | `30s` | WebSocket ping period. A ping not answered within one interval drops the connection |
-| `RPS_LOG_LEVEL` | `-log-level` | `info` | `debug`, `info`, `warn` or `error`. Logs go to stderr |
-
-Durations use Go's [`time.ParseDuration`](https://pkg.go.dev/time#ParseDuration) syntax (`90s`, `15m`, `48h`) and must be positive. An invalid value stops the server at startup with exit code `2`.
-
-## Docker
-
-### Development (hot reload)
-
-```sh
-docker compose up
-```
-
-This builds `docker/dev/Dockerfile`, mounts the repository at `/app`, and runs [air](https://github.com/air-verse/air), which rebuilds and restarts the server whenever a `.go` or `.sql` file changes. The server listens on port `8080` with debug logging. The database is kept at `/data/rps.db` in the `dev-data` volume.
-
-To let a frontend dev server connect, set `RPS_ALLOWED_ORIGINS` in your shell or in a `.env` file at the repository root.
-
-### Deployment
-
-```sh
-docker compose -f docker/deploy/compose.yaml up -d --build
-```
-
-This builds a multi-stage image: the binary is compiled with CGO on `golang:1.26-bookworm` and runs as a non-root user on `gcr.io/distroless/base-debian12`. The container listens on port `8080`, stores its database in the `rps-data` volume, restarts unless stopped, and reports healthy once `/healthz` responds. `RPS_ALLOWED_ORIGINS` is passed through from the shell that runs `docker compose`.
-
-To run the image without Compose, mount a volume at `/data`:
-
-```sh
-docker build -f docker/deploy/Dockerfile -t rps-backend .
-docker run -d -p 8080:8080 -v rps-data:/data -e RPS_ALLOWED_ORIGINS=https://rps.example.com rps-backend
-```
-
-## API overview
-
-| Surface | Endpoint | Purpose |
-|---|---|---|
-| HTTP | `POST /players` | Create an anonymous player and receive its secret |
-| HTTP | `POST /players/verify` | Check that stored player credentials are still valid |
-| HTTP | `POST /games` | Create a game and receive its secret to share with an opponent |
-| HTTP | `GET /healthz` | Health check, including the database |
-| WebSocket | `GET /ws` | Authenticate, join a game, play rounds, rematch and leave |
-
-A typical game: create two players; one creates a game and shares its ID and secret with the other; both open `/ws`, send `player::authenticate`, then `game::connect`; each sends `game::move` to play a round, and either can start another round with `game::rematch`.
-
-See the [API integration guide](docs/API.md) for message formats, events, the game state machine, errors and close codes.
+For monitoring, `GET /healthz` returns `200` when the server and its database are working. `rps-backend healthcheck` makes the same check from the command line, and exits with `0` if the server is healthy.
 
 ## Development
 
 ```sh
+docker compose up       # run with hot reload on port 8080
+go test -race ./...     # run the tests
 go vet ./...
-go test -race ./...
 ```
 
-The tests cover the game rules, the SQLite store, the HTTP API and end-to-end WebSocket games, including expiry. They need no external services. Each test uses its own temporary database.
-
-### Project layout
+The development setup reads settings from a `.env` file in the repository root, if there is one. For example, `RPS_ALLOWED_ORIGINS=http://localhost:5173` lets a local frontend connect.
 
 | Path | Contents |
 |---|---|
-| `cmd/rps-backend` | Entry point: the `serve` and `healthcheck` subcommands |
-| `internal/config` | Environment variable and flag parsing |
-| `internal/rules` | Game rules: round resolution, status transitions, move visibility. No I/O |
-| `internal/store` | SQLite access, embedded schema, secret hashing |
-| `internal/httpapi` | HTTP endpoints and CORS |
-| `internal/ws` | WebSocket transport: upgrade, read/write/ping loops, envelope decoding |
-| `internal/hub` | Live connections, per-game locking, WebSocket action handling and broadcasts |
-| `internal/sweeper` | Periodic removal of expired players and games |
-| `internal/clock` | Clock interface, with a fake for tests |
-| `docker/dev`, `docker/deploy` | Development and production images |
+| `cmd/rps-backend` | The program's entry point |
+| `internal/httpapi` | HTTP endpoints |
+| `internal/ws` | WebSocket connections: reading, writing and pings. Also the end-to-end tests |
+| `internal/hub` | What each WebSocket action does, and who gets told about it |
+| `internal/rules` | The rules of the game, with no I/O |
+| `internal/store` | Database schema and queries |
+| `internal/sweeper` | Removal of expired players and games |
+| `internal/config` | Settings |
+| `internal/clock` | The current time, replaceable in tests |
