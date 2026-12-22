@@ -50,6 +50,8 @@ Write durations like `90s`, `15m` or `48h`. The server won't start if a value is
 
 The Compose file in `docker/deploy` runs the server as a non-root user, restarts it if it fails, checks its health, and keeps the database in the `rps-data` volume. To allow a website to connect, set `RPS_ALLOWED_ORIGINS` in your shell or in `docker/deploy/.env`. For other options, add them under `environment` in the Compose file.
 
+Every push to `main` that passes the tests also publishes this image as `ghcr.io/hamologist/rps-backend:sha-<commit>`, so a server can run it without building it.
+
 Without Docker, build a binary and run it:
 
 ```sh

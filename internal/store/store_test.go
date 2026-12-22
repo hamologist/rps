@@ -3,7 +3,10 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -54,6 +57,42 @@ func TestPragmas(t *testing.T) {
 	s.db.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&timeout)
 	if mode != "wal" || fk != 1 || timeout != 5000 {
 		t.Fatalf("pragmas: %s %d %d", mode, fk, timeout)
+	}
+}
+
+// Busy readers and writers must not make the write-ahead log grow without limit.
+func TestWALStaysSmallUnderLoad(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wal.db")
+	s, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Go(func() {
+			for range 200 {
+				p, err := s.CreatePlayer(ctx, fmt.Sprintf("load%d", i), "hash", t0)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if _, err := s.GetPlayer(ctx, p.ID); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	fi, err := os.Stat(path + "-wal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// SQLite checkpoints at about 4 MB.
+	if fi.Size() > 8<<20 {
+		t.Fatalf("write-ahead log grew to %d bytes", fi.Size())
 	}
 }
 
