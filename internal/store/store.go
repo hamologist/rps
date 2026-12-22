@@ -109,6 +109,11 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	// SQLite allows one writer at a time, so more connections only make
+	// writers wait on each other. They also keep SQLite from reusing the
+	// write-ahead log, which then grows for as long as the server is busy.
+	// With one connection, never use s.db while a Tx or Rows is open.
+	db.SetMaxOpenConns(1)
 	s := &Store{db: db, Discriminator: func() int { return rand.IntN(MaxDiscriminator + 1) }}
 	if err := s.Migrate(ctx); err != nil {
 		db.Close()
