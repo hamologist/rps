@@ -1,50 +1,58 @@
 # rps-backend
 
-A single-process Go server that runs Rock-Paper-Scissors games between anonymous, temporary players. Players and games are created over HTTP; all gameplay happens over a WebSocket at `/ws`. State lives in SQLite.
+A Go server that runs Rock-Paper-Scissors games between anonymous, temporary players. Players and games are created over HTTP, all gameplay happens over a WebSocket at `/ws`, and state is stored in SQLite. It runs as a single process with no other services to set up.
 
-The full behaviour is defined in [SPEC.md](SPEC.md).
+- **Building a client?** Read the [API integration guide](docs/API.md). It covers every endpoint, message, event and error.
+- **Running the server?** Read on.
 
 ## Prerequisites
 
 - Go 1.26
-- A C compiler (`gcc`). The SQLite driver (`mattn/go-sqlite3`) uses CGO, so builds need `CGO_ENABLED=1` (the default when `gcc` is on `PATH`). On Debian/Ubuntu: `apt-get install -y gcc`.
-- Docker, if you want the containerized dev or deploy setups.
+- A C compiler and C library headers. The SQLite driver ([`mattn/go-sqlite3`](https://github.com/mattn/go-sqlite3)) uses CGO, so builds need `CGO_ENABLED=1`, which is Go's default when a C compiler is on `PATH`. On Debian/Ubuntu: `apt-get install -y gcc libc6-dev`.
+- Docker, for the containerized development and deployment setups (optional).
 
 ## Running locally
 
 ```sh
-go run ./cmd/rps-backend            # same as: go run ./cmd/rps-backend serve
-go run ./cmd/rps-backend -port 9000 -db-path /tmp/rps.db -log-level debug
+go run ./cmd/rps-backend                                  # start the server on :8080
+go run ./cmd/rps-backend -port 9000 -db-path /tmp/rps.db  # override settings with flags
 ```
 
-`rps-backend healthcheck` GETs `http://127.0.0.1:$RPS_PORT/healthz` and exits `0` if it returns 200, `1` otherwise. The Docker `HEALTHCHECK` uses it.
+To build a binary instead:
+
+```sh
+go build -o rps-backend ./cmd/rps-backend
+./rps-backend
+```
+
+The binary has two subcommands:
+
+| Command | What it does |
+|---|---|
+| `rps-backend [serve] [flags]` | Runs the server. `serve` is the default and can be left out |
+| `rps-backend healthcheck [flags]` | Requests `http://127.0.0.1:<port>/healthz` and exits `0` if the server answers `200`, non-zero otherwise. Reads the port from the same settings as `serve`. The Docker images use it as their health check |
+
+The server creates the SQLite database on first start, and applies the schema on every start. The database runs in WAL mode, so `rps.db-wal` and `rps.db-shm` files appear next to it; copy all three together when backing up a stopped server.
+
+On `SIGINT` or `SIGTERM` the server stops accepting connections, closes open WebSockets with code `1000`, and exits.
 
 ## Configuration
 
-Every setting comes from an environment variable and can be overridden by a flag. The flag name is the variable name without the `RPS_` prefix, in lowercase-kebab (`RPS_DB_PATH` → `-db-path`). Flags take precedence over env.
+Each setting is read from an environment variable and can be overridden by a command-line flag. The flag name is the variable name without the `RPS_` prefix, in lowercase-kebab (`RPS_DB_PATH` → `-db-path`). Flags take precedence over environment variables.
 
 | Env var | Flag | Default | Meaning |
 |---|---|---|---|
-| `RPS_PORT` | `-port` | `8080` | Listen port (binds `0.0.0.0`) |
-| `RPS_DB_PATH` | `-db-path` | `./rps.db` | SQLite file path |
-| `RPS_ALLOWED_ORIGINS` | `-allowed-origins` | *(empty)* | Comma-separated origins, e.g. `http://localhost:5173`. Empty means same-origin only; `*` allows any origin. Used for both CORS and the WebSocket origin check |
-| `RPS_PLAYER_TTL` | `-player-ttl` | `24h` | How long a player can be inactive before expiring |
-| `RPS_GAME_TTL` | `-game-ttl` | `24h` | How long a game can be inactive before expiring |
-| `RPS_SWEEP_INTERVAL` | `-sweep-interval` | `1m` | How often the expiry sweeper runs |
-| `RPS_AUTH_TIMEOUT` | `-auth-timeout` | `10s` | How long a WebSocket has to authenticate |
+| `RPS_PORT` | `-port` | `8080` | Listen port. The server binds all interfaces (`0.0.0.0`) |
+| `RPS_DB_PATH` | `-db-path` | `./rps.db` | SQLite database file |
+| `RPS_ALLOWED_ORIGINS` | `-allowed-origins` | *(empty)* | Comma-separated browser origins allowed to call the server, e.g. `http://localhost:5173`. Empty means same-origin only; `*` allows any origin. Applies to both CORS and the WebSocket origin check |
+| `RPS_PLAYER_TTL` | `-player-ttl` | `24h` | How long a player can be inactive before it is deleted |
+| `RPS_GAME_TTL` | `-game-ttl` | `24h` | How long a game can be inactive before it is deleted |
+| `RPS_SWEEP_INTERVAL` | `-sweep-interval` | `1m` | How often expired players and games are removed |
+| `RPS_AUTH_TIMEOUT` | `-auth-timeout` | `10s` | How long a new WebSocket has to authenticate before it is closed |
 | `RPS_PING_INTERVAL` | `-ping-interval` | `30s` | WebSocket ping period. A ping not answered within one interval drops the connection |
-| `RPS_LOG_LEVEL` | `-log-level` | `info` | `debug` / `info` / `warn` / `error` |
+| `RPS_LOG_LEVEL` | `-log-level` | `info` | `debug`, `info`, `warn` or `error`. Logs go to stderr |
 
-Durations use Go's [`time.ParseDuration`](https://pkg.go.dev/time#ParseDuration) syntax.
-
-## Tests
-
-```sh
-go vet ./...
-go test -race ./...
-```
-
-The tests cover the pure game rules, the SQLite store (against temp files), the HTTP API, and end-to-end WebSocket flows. Expiry tests use a fake clock and trigger `Sweeper.SweepOnce` directly.
+Durations use Go's [`time.ParseDuration`](https://pkg.go.dev/time#ParseDuration) syntax (`90s`, `15m`, `48h`) and must be positive. An invalid value stops the server at startup with exit code `2`.
 
 ## Docker
 
@@ -54,48 +62,59 @@ The tests cover the pure game rules, the SQLite store (against temp files), the 
 docker compose up
 ```
 
-This builds `docker/dev/Dockerfile`, bind-mounts the repo at `/app`, and runs [air](https://github.com/air-verse/air), which rebuilds and restarts the server when `.go` or `.sql` files change. The database is kept in the `dev-data` volume at `/data/rps.db`. Set `RPS_ALLOWED_ORIGINS` in your shell or in a `.env` file to allow a frontend dev server.
+This builds `docker/dev/Dockerfile`, mounts the repository at `/app`, and runs [air](https://github.com/air-verse/air), which rebuilds and restarts the server whenever a `.go` or `.sql` file changes. The server listens on port `8080` with debug logging. The database is kept at `/data/rps.db` in the `dev-data` volume.
 
-### Deploy
+To let a frontend dev server connect, set `RPS_ALLOWED_ORIGINS` in your shell or in a `.env` file at the repository root.
+
+### Deployment
 
 ```sh
 docker compose -f docker/deploy/compose.yaml up -d --build
 ```
 
-This builds a multi-stage image: a CGO build on `golang:1.26-bookworm`, run on `gcr.io/distroless/base-debian12:nonroot`. Data is stored in the `rps-data` volume. The container reports healthy once `/healthz` responds.
+This builds a multi-stage image: the binary is compiled with CGO on `golang:1.26-bookworm` and runs as a non-root user on `gcr.io/distroless/base-debian12`. The container listens on port `8080`, stores its database in the `rps-data` volume, restarts unless stopped, and reports healthy once `/healthz` responds. `RPS_ALLOWED_ORIGINS` is passed through from the shell that runs `docker compose`.
 
-## Protocol quick reference
+To run the image without Compose, mount a volume at `/data`:
 
-Full details, including every transition and error code, are in [SPEC.md](SPEC.md) §7–§8.
+```sh
+docker build -f docker/deploy/Dockerfile -t rps-backend .
+docker run -d -p 8080:8080 -v rps-data:/data -e RPS_ALLOWED_ORIGINS=https://rps.example.com rps-backend
+```
 
-### HTTP
+## API overview
 
-| Request | Body | Response |
+| Surface | Endpoint | Purpose |
 |---|---|---|
-| `POST /players` | `{"username":"hamologist"}` | `201 {"id","discriminator","display_name":"hamologist#0042","secret"}` |
-| `POST /games` | `{"player_id","player_secret"}` | `201 {"id","secret"}` (the caller is the host) |
-| `GET /healthz` | none | `200 {"status":"ok"}` or `503` |
+| HTTP | `POST /players` | Create an anonymous player and receive its secret |
+| HTTP | `POST /players/verify` | Check that stored player credentials are still valid |
+| HTTP | `POST /games` | Create a game and receive its secret to share with an opponent |
+| HTTP | `GET /healthz` | Health check, including the database |
+| WebSocket | `GET /ws` | Authenticate, join a game, play rounds, rematch and leave |
 
-Errors look like `{"error":{"code":"invalid_username","message":"..."}}`.
+A typical game: create two players; one creates a game and shares its ID and secret with the other; both open `/ws`, send `player::authenticate`, then `game::connect`; each sends `game::move` to play a round, and either can start another round with `game::rematch`.
 
-### WebSocket (`/ws`)
+See the [API integration guide](docs/API.md) for message formats, events, the game state machine, errors and close codes.
 
-Client → server: `{"action": "...", "request_id": "optional", "payload": {...}}`
-Server → client: `{"type": "...", "request_id": "echoed", "payload": {...}}`
+## Development
 
-Each action gets exactly one reply, either `<action>::ok` or `error` (`{"code","message"}`). Events the server initiates have no `request_id`.
+```sh
+go vet ./...
+go test -race ./...
+```
 
-| Action | Payload | Notes |
-|---|---|---|
-| `player::authenticate` | `{"player_id","player_secret"}` | Must be the first action. Replaces any older connection for the same player (that connection is closed with `4000`) |
-| `game::connect` | `{"game_id","game_secret"}` | Joins as guest, or re-attaches as host or guest. Replies with a snapshot |
-| `game::move` | `{"move":"ROCK"\|"PAPER"\|"SCISSORS"}` | The round resolves once both players have locked in |
-| `game::rematch` | none | Issues a rematch, or accepts the opponent's |
-| `game::rematch_decline` | none | Declines the opponent's rematch |
-| `game::leave` | none | Closes the game for both players |
+The tests cover the game rules, the SQLite store, the HTTP API and end-to-end WebSocket games, including expiry. They need no external services. Each test uses its own temporary database.
 
-Events: `game::state` (snapshot), `game::opponent_connected`, `game::opponent_disconnected`, `game::rematch_requested`, `game::rematch_declined`, `game::closed`, `connection::replaced`.
+### Project layout
 
-Close codes: `1000` normal/shutdown, `4000` replaced, `4001` auth timeout, `4002` player expired, `4003` game expired, `4004` slow consumer.
-
-Typical flow: create two players, have one create a game, share the game id and secret out-of-band, then both players `player::authenticate` and `game::connect`. After that, each sends `game::move`, and either one can start a rematch with `game::rematch`.
+| Path | Contents |
+|---|---|
+| `cmd/rps-backend` | Entry point: the `serve` and `healthcheck` subcommands |
+| `internal/config` | Environment variable and flag parsing |
+| `internal/rules` | Game rules: round resolution, status transitions, move visibility. No I/O |
+| `internal/store` | SQLite access, embedded schema, secret hashing |
+| `internal/httpapi` | HTTP endpoints and CORS |
+| `internal/ws` | WebSocket transport: upgrade, read/write/ping loops, envelope decoding |
+| `internal/hub` | Live connections, per-game locking, WebSocket action handling and broadcasts |
+| `internal/sweeper` | Periodic removal of expired players and games |
+| `internal/clock` | Clock interface, with a fake for tests |
+| `docker/dev`, `docker/deploy` | Development and production images |
