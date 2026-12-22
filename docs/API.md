@@ -2,7 +2,7 @@
 
 This guide is for developers building a client or external service that talks to the RPS backend. It covers everything a consumer needs: the HTTP endpoints, the WebSocket protocol, every message shape, the game state machine, errors, and connection lifecycle.
 
-Server internals (storage, locking, deployment) are in [SPEC.md](SPEC.md). Where this guide and the server's behaviour disagree, the server code is authoritative; please report the discrepancy.
+To run or configure the server itself, see the [README](../README.md). If this guide and the server's behaviour disagree, the server is authoritative; please report the discrepancy.
 
 ---
 
@@ -287,7 +287,7 @@ Server-to-server callers that send no `Origin` header are unaffected.
 
 ### 5.5 Replies vs. events
 
-- **Every** action gets **exactly one** direct reply: either `<action>::ok` or `error`. A failed action changes nothing.
+- **Every** action gets **exactly one** direct reply: either `<action>::ok` or `error`. A failed action changes nothing, with one exception described under [`game::connect`](#gameconnect).
 - **Events** are pushed by the server when something happens. They never carry a `request_id`.
 - Actions on one connection are processed **in order**, one at a time. A reply to action *N* always arrives before the reply to action *N+1*.
 - The `::ok` reply to an action is sent **before** any events it triggers for you, such as the `game::state` that follows a successful `game::move`.
@@ -347,12 +347,12 @@ Attaches the connection to a game, joining as guest if the seat is free.
 
 | You are… | Result |
 |---|---|
-| The host | Attached as `HOST`. Allowed while the game is still `WAITING_FOR_GUEST_TO_JOIN` |
-| The guest | Re-attached as `GUEST` |
+| The host | Attached as `HOST`, including while the game is still `WAITING_FOR_GUEST_TO_JOIN` |
+| The guest | Attached as `GUEST` again (for example after a reconnect) |
 | Neither, and the guest seat is empty | You become the `GUEST`, and the status moves `WAITING_FOR_GUEST_TO_JOIN` → `ACTIVE` |
 | Neither, and the guest seat is taken | Error `game_full` |
 
-- If the connection is attached to a **different** game, it is detached from that game first. The other game is **not** closed, and its opponent gets `game::opponent_disconnected`.
+- If the connection is attached to a **different** game, it is detached from that game first. The other game is **not** closed, and its opponent gets `game::opponent_disconnected`. This happens before the seat checks, so if the new game then fails with `game_full` or `invalid_state`, the connection is left attached to **no** game. Send `game::connect` for the previous game to re-attach.
 - Re-sending `game::connect` for the game you are already attached to returns a fresh snapshot and sends nothing to the opponent.
 - On a new attachment, the opponent (if connected) receives `game::opponent_connected` and then a `game::state`.
 
@@ -428,7 +428,7 @@ Events are only delivered to connections attached to the relevant game (except `
 
 | Type | Payload | Sent when |
 |---|---|---|
-| `game::state` | [snapshot](#8-game-snapshot) | After any change to a game you are attached to: opponent joins or attaches, a move, a rematch issued, accepted or declined, a close |
+| `game::state` | [snapshot](#8-game-snapshot) | After any change to a game you are attached to: opponent joins or attaches, a move, a rematch issued, accepted or declined, a close. **Not** sent when the opponent disconnects |
 | `game::opponent_connected` | `{ "seat": "HOST" \| "GUEST" }` | The opponent attaches to the game |
 | `game::opponent_disconnected` | `{ "seat": "HOST" \| "GUEST" }` | The opponent's socket dropped, was replaced, or they connected to a different game |
 | `game::rematch_requested` | `{ "by": "HOST" \| "GUEST" }` | The opponent issued a rematch |
@@ -443,7 +443,7 @@ Events are only delivered to connections attached to the relevant game (except `
 - Rematch declined: decliner gets `game::rematch_decline::ok` → `game::state`; the issuer gets `game::rematch_declined` → `game::state`
 - Game closed: `game::closed` → `game::state` (final, with `status: "CLOSED"`)
 
-Treat `game::state` as the authoritative, complete view of the game. The other events are hints for UI (toasts, sounds), and you can always render from the latest snapshot alone.
+Treat `game::state` as the authoritative view of the game and render from the latest snapshot. The other events are mostly hints for UI (toasts, sounds), with one exception: no new snapshot follows `game::opponent_disconnected`, so when you receive it, mark the opponent's `connected` as `false` yourself. The next snapshot you receive will agree.
 
 ## 8. Game snapshot
 
@@ -455,11 +455,13 @@ Payload of `game::state` and of the `game::connect::ok` reply. It is **personali
   "status": "ACTIVE",
   "game_state": "WAITING_FOR_MOVES",
   "you": "HOST",
-  "host":  { "player_id": "6f1c…", "display_name": "alice#0007", "connected": true,  "locked_in": true,  "move": "ROCK", "wins": 2 },
-  "guest": { "player_id": "9b2d…", "display_name": "bob#4120",   "connected": false, "locked_in": true,  "move": null,   "wins": 1 },
+  "host":  { "player_id": "6f1c…", "display_name": "alice#0007", "connected": true, "locked_in": false, "move": null, "wins": 2 },
+  "guest": { "player_id": "9b2d…", "display_name": "bob#4120",   "connected": true, "locked_in": true,  "move": null, "wins": 1 },
   "draws": 0
 }
 ```
+
+This is Alice's view mid-round: Bob has locked in a move, which stays hidden from her until the round resolves, and Alice has not moved yet.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -477,7 +479,7 @@ Payload of `game::state` and of the `game::connect::ok` reply. It is **personali
 |---|---|---|
 | `player_id` | string | Player ID |
 | `display_name` | string | e.g. `alice#0007` |
-| `connected` | boolean | That player currently has a live connection attached to **this** game |
+| `connected` | boolean | That player had a live connection attached to **this** game when the snapshot was built. See [§7](#7-events-reference) for keeping it current after a disconnect |
 | `locked_in` | boolean | That player has thrown a move this round. Always accurate, even when `move` is hidden |
 | `move` | `"ROCK"` \| `"PAPER"` \| `"SCISSORS"` \| `null` | See visibility rules below |
 | `wins` | integer | Rounds won in this game |
@@ -504,31 +506,31 @@ Secrets are never included in snapshots.
 ### 9.2 Transitions
 
 ```
-                     POST /games
-                          │
-                          ▼
-            ┌──────────────────────────┐
-            │ WAITING_FOR_GUEST_TO_JOIN│
-            └────────────┬─────────────┘
-                         │ guest game::connect
-                         ▼
-                   ┌──────────┐ ◄──────────────────────────┐
-                   │  ACTIVE  │  first game::move (stays)   │
-                   └────┬─────┘                             │
-                        │ second game::move (round resolves)│
-                        ▼                                   │
-                   ┌──────────┐                             │
-       ┌─────────► │ COMPLETE │                             │
-       │           └────┬─────┘                             │
-       │                │ game::rematch by seat X           │
-       │                ▼                                   │
-       │      ┌────────────────────┐  game::rematch by      │
-       │      │ X_ISSUED_REMATCH   │──── the other seat ────┘
-       │      └─────────┬──────────┘  (moves reset, counters kept)
-       │                │
-       └────────────────┘ game::rematch_decline by the other seat
+                   POST /games
+                        │
+                        ▼
+          ┌───────────────────────────┐
+          │ WAITING_FOR_GUEST_TO_JOIN │
+          └─────────────┬─────────────┘
+                        │ guest game::connect
+                        ▼
+                   ┌──────────┐ ◄─────────────────────────────┐
+                   │  ACTIVE  │                               │
+                   └────┬─────┘                               │
+                        │ second game::move (round resolves)  │
+                        ▼                                     │
+                   ┌──────────┐                               │
+      ┌──────────► │ COMPLETE │                               │
+      │            └────┬─────┘                               │
+      │                 │ game::rematch by seat X             │
+      │                 ▼                                     │
+      │        ┌──────────────────┐  game::rematch by the     │
+      │        │ X_ISSUED_REMATCH │── other seat ─────────────┘
+      │        └────────┬─────────┘  (moves reset, counters kept)
+      │                 │
+      └─────────────────┘ game::rematch_decline by the other seat
 
-   Any status except CLOSED ──(game::leave, or a participant expires)──► CLOSED (terminal)
+  Any status except CLOSED ──(game::leave, or a participant expires)──► CLOSED (terminal)
 ```
 
 | From | Trigger | To |
@@ -585,6 +587,7 @@ WebSocket errors arrive as `{ "type": "error", "request_id": "…", "payload": {
 | Close code | Meaning | Recommended client response |
 |---|---|---|
 | `1000` | Normal closure, including server shutdown | Reconnect with backoff |
+| `1006` | Dropped without a close frame: a ping went unanswered, a write to the client failed, or the network failed. Your library reports this code locally; the server never sends it | Reconnect with backoff |
 | `1009` | A client message exceeded 4096 bytes | Fix the client; do not resend |
 | `4000` | Replaced by a newer connection for the same player | Do **not** auto-reconnect (that would kick the other session); tell the user |
 | `4001` | Did not authenticate within the auth timeout | Reconnect and authenticate immediately |
@@ -650,7 +653,7 @@ The values shown are server defaults; the operator of the deployment you integra
 - [ ] Send `player::authenticate` as soon as the socket opens.
 - [ ] Use a unique `request_id` per action and match replies by it; route messages without `request_id` to your event handler.
 - [ ] Read the socket continuously (otherwise close `4004`) and let your library answer pings.
-- [ ] Render from the latest `game::state` / `game::connect::ok` snapshot; use the other events for notifications only.
+- [ ] Render from the latest `game::state` / `game::connect::ok` snapshot; use the other events for notifications, except that `game::opponent_disconnected` should also mark the opponent as disconnected.
 - [ ] Use `locked_in`, not `move`, to show whether the opponent has thrown.
 - [ ] On an unexpected close, reconnect → authenticate → `game::connect`, but **not** after `4000`, `4002` or `4003` without user involvement.
 - [ ] Handle `invalid_credentials` / `invalid_game_credentials` on reconnect as "expired": clear stored credentials and start over.
