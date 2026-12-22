@@ -36,7 +36,7 @@ internal/store              – SQLite open/migrate, embedded schema.sql, querie
 internal/rules              – pure RPS logic: round resolution, state transitions, validation
 internal/hub                – connection registry, per-game locking, broadcast, action handling
 internal/ws                 – /ws handler, envelope (de)serialization, read/write pumps, dispatch
-internal/httpapi            – /players, /games, /healthz, CORS, JSON error helpers
+internal/httpapi            – /players, /games, their /verify endpoints, /healthz, CORS, JSON error helpers
 internal/sweeper            – periodic expiry loop
 docker/dev/                 – Dockerfile + .air.toml for hot-reload development
 docker/deploy/              – production Dockerfile + compose.yaml
@@ -176,7 +176,17 @@ Response:
 ```
 `display_name` = `base_name + "#" + zero-padded 4-digit discriminator`.
 
-### 7.2 `POST /games` → `201`
+### 7.2 `POST /players/verify` → `200`
+
+Request: `{ "player_id": "uuid", "player_secret": "..." }`
+
+Unknown player or wrong secret → `401 invalid_credentials` (same response for both).
+
+Checks saved credentials. Like `player::authenticate`, updates the player's `last_active_at`.
+
+Response: `{ "id": "uuid", "discriminator": 42, "display_name": "hamologist#0042" }`
+
+### 7.3 `POST /games` → `201`
 
 Request: `{ "player_id": "uuid", "player_secret": "..." }`
 
@@ -188,13 +198,27 @@ Response: `{ "id": "uuid", "secret": "base64url" }`
 
 The creator is **not** automatically attached over WebSocket; they must `game::connect` like anyone else.
 
-### 7.3 `GET /healthz` → `200`
+### 7.4 `POST /games/verify` → `200`
+
+Request: `{ "game_id": "uuid", "game_secret": "..." }`
+
+Unknown game or wrong secret → `401 invalid_game_credentials` (same response for both).
+
+Checks a game's credentials without a player, so a client can describe an invite before the invitee registers. Read-only: it doesn't take the guest seat, attach a connection, send events or update any `last_active_at`. It takes no game lock, so the answer may be stale by the time it arrives; `game::connect` decides who gets the seat.
+
+Response:
+```json
+{ "id": "uuid", "status": "WAITING_FOR_GUEST_TO_JOIN", "host_display_name": "hamologist#0042" }
+```
+`status` is any status from 5.3; full and `CLOSED` games are still `200`. `host_display_name` is `null` if the host's player row was deleted. Nothing else about the game is returned.
+
+### 7.5 `GET /healthz` → `200`
 
 Response: `{ "status": "ok" }`. Should also verify the DB is reachable (`PingContext`); on failure return `503` with the standard error shape.
 
-### 7.4 CORS
+### 7.6 CORS
 
-Applies to `/players`, `/games`, `/healthz`. If the request `Origin` matches `RPS_ALLOWED_ORIGINS` (or the list contains `*`), set `Access-Control-Allow-Origin` to the request origin, `Vary: Origin`, and on `OPTIONS` preflight respond `204` with `Access-Control-Allow-Methods: GET, POST, OPTIONS` and `Access-Control-Allow-Headers: Content-Type`. Non-matching origins get no CORS headers.
+Applies to `/players`, `/players/verify`, `/games`, `/games/verify`, `/healthz`. If the request `Origin` matches `RPS_ALLOWED_ORIGINS` (or the list contains `*`), set `Access-Control-Allow-Origin` to the request origin, `Vary: Origin`, and on `OPTIONS` preflight respond `204` with `Access-Control-Allow-Methods: GET, POST, OPTIONS` and `Access-Control-Allow-Headers: Content-Type`. Non-matching origins get no CORS headers.
 
 ## 8. WebSocket Protocol
 
@@ -340,7 +364,9 @@ Personalized per recipient:
 | Action | Updates player `last_active_at` | Updates game `last_active_at` |
 |---|---|---|
 | `POST /players` | ✓ (initial) | |
+| `POST /players/verify` | ✓ | |
 | `POST /games` | ✓ | ✓ (initial) |
+| `POST /games/verify` | | |
 | `player::authenticate` | ✓ | |
 | `game::connect` | ✓ | ✓ |
 | `game::move` | ✓ | ✓ |

@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/hamologist/rps-backend/internal/clock"
+	"github.com/hamologist/rps-backend/internal/rules"
 	"github.com/hamologist/rps-backend/internal/store"
 )
 
@@ -172,6 +174,100 @@ func TestVerifyPlayer(t *testing.T) {
 	}
 }
 
+func TestVerifyGame(t *testing.T) {
+	ctx := context.Background()
+	srv, st, clk := newServerWithClock(t)
+	_, host := post(t, srv.URL+"/players", `{"username":"alice"}`)
+	_, guest := post(t, srv.URL+"/players", `{"username":"bob"}`)
+	hostID, guestID := host["id"].(string), guest["id"].(string)
+	_, created := post(t, srv.URL+"/games", `{"player_id":"`+hostID+`","player_secret":"`+host["secret"].(string)+`"}`)
+	id, secret := created["id"].(string), created["secret"].(string)
+	valid := `{"game_id":"` + id + `","game_secret":"` + secret + `"}`
+
+	// expectOK checks for a 200 with exactly the three documented fields.
+	expectOK := func(status string, hostName any) {
+		t.Helper()
+		resp, out := post(t, srv.URL+"/games/verify", valid)
+		want := map[string]any{"id": id, "status": status, "host_display_name": hostName}
+		if resp.StatusCode != http.StatusOK || !reflect.DeepEqual(out, want) {
+			t.Fatalf("%d %v, want 200 %v", resp.StatusCode, out, want)
+		}
+	}
+	// Every rejection must be identical, so that it doesn't reveal which
+	// games exist.
+	expectRejected := func(name, body string) {
+		t.Helper()
+		resp, out := post(t, srv.URL+"/games/verify", body)
+		want := map[string]any{"error": map[string]any{
+			"code": "invalid_game_credentials", "message": "invalid game credentials",
+		}}
+		if resp.StatusCode != http.StatusUnauthorized || !reflect.DeepEqual(out, want) {
+			t.Errorf("%s: %d %v, want 401 %v", name, resp.StatusCode, out, want)
+		}
+	}
+	update := func(fn func(*store.Game)) {
+		t.Helper()
+		g, err := st.GetGame(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fn(&g)
+		if err := st.SaveGame(ctx, g, "", clk.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	expectRejected("wrong secret", `{"game_id":"`+id+`","game_secret":"wrong"}`)
+	expectRejected("unknown ID", `{"game_id":"nope","game_secret":"`+secret+`"}`)
+	expectRejected("empty body", `{}`)
+	if resp, out := post(t, srv.URL+"/games/verify", `{`); resp.StatusCode != http.StatusBadRequest || errCode(out) != "bad_request" {
+		t.Errorf("malformed: %d %v", resp.StatusCode, out)
+	}
+
+	// A check changes nothing: it isn't activity and doesn't take the seat.
+	gameBefore, err := st.GetGame(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostBefore, err := st.GetPlayer(ctx, hostID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(time.Hour)
+	expectOK("WAITING_FOR_GUEST_TO_JOIN", host["display_name"])
+	if g, err := st.GetGame(ctx, id); err != nil || g != gameBefore || g.GuestPlayerID != "" {
+		t.Fatalf("game changed: %+v, want %+v (err %v)", g, gameBefore, err)
+	}
+	if p, err := st.GetPlayer(ctx, hostID); err != nil || p != hostBefore {
+		t.Fatalf("host changed: %+v, want %+v (err %v)", p, hostBefore, err)
+	}
+
+	update(func(g *store.Game) {
+		g.GuestPlayerID = guestID
+		if g.State, err = rules.Join(g.State); err != nil {
+			t.Fatal(err)
+		}
+	})
+	expectOK("ACTIVE", host["display_name"])
+
+	update(func(g *store.Game) {
+		if g.State, err = rules.Close(g.State); err != nil {
+			t.Fatal(err)
+		}
+	})
+	expectOK("CLOSED", host["display_name"])
+
+	if err := st.DeletePlayer(ctx, hostID); err != nil {
+		t.Fatal(err)
+	}
+	expectOK("CLOSED", nil)
+
+	if err := st.DeleteGame(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	expectRejected("deleted game", valid)
+}
+
 func TestHealthz(t *testing.T) {
 	srv, st := newServer(t)
 	resp, err := http.Get(srv.URL + "/healthz")
@@ -199,7 +295,7 @@ func TestHealthz(t *testing.T) {
 
 func TestMethodNotAllowed(t *testing.T) {
 	srv, _ := newServer(t)
-	for _, path := range []string{"/players", "/players/verify"} {
+	for _, path := range []string{"/players", "/players/verify", "/games/verify"} {
 		resp, err := http.Get(srv.URL + path)
 		if err != nil {
 			t.Fatal(err)
@@ -236,9 +332,11 @@ func TestCORS(t *testing.T) {
 		t.Fatalf("allowed preflight: %d %v", resp.StatusCode, resp.Header)
 	}
 
-	resp = preflight(t, srv.URL+"/players/verify", "http://localhost:5173")
-	if resp.StatusCode != http.StatusNoContent || resp.Header.Get("Access-Control-Allow-Origin") != "http://localhost:5173" {
-		t.Fatalf("verify preflight: %d %v", resp.StatusCode, resp.Header)
+	for _, path := range []string{"/players/verify", "/games/verify"} {
+		resp = preflight(t, srv.URL+path, "http://localhost:5173")
+		if resp.StatusCode != http.StatusNoContent || resp.Header.Get("Access-Control-Allow-Origin") != "http://localhost:5173" {
+			t.Fatalf("%s preflight: %d %v", path, resp.StatusCode, resp.Header)
+		}
 	}
 
 	resp = preflight(t, srv.URL+"/games", "http://evil.example")

@@ -1,5 +1,5 @@
-// Package httpapi serves the REST endpoints: /players, /players/verify, /games
-// and /healthz.
+// Package httpapi serves the REST endpoints: /players, /players/verify, /games,
+// /games/verify and /healthz.
 package httpapi
 
 import (
@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hamologist/rps-backend/internal/clock"
+	"github.com/hamologist/rps-backend/internal/rules"
 	"github.com/hamologist/rps-backend/internal/store"
 )
 
@@ -46,11 +47,12 @@ func New(o Options) http.Handler {
 	apiMux.HandleFunc("POST /players", a.createPlayer)
 	apiMux.HandleFunc("POST /players/verify", a.verifyPlayer)
 	apiMux.HandleFunc("POST /games", a.createGame)
+	apiMux.HandleFunc("POST /games/verify", a.verifyGame)
 	apiMux.HandleFunc("GET /healthz", a.healthz)
 	cors := corsMiddleware(o.AllowedOrigins, apiMux)
 
 	root := http.NewServeMux()
-	for _, p := range []string{"/players", "/players/verify", "/games", "/healthz"} {
+	for _, p := range []string{"/players", "/players/verify", "/games", "/games/verify", "/healthz"} {
 		root.Handle(p, cors)
 	}
 	if o.WS != nil {
@@ -222,6 +224,51 @@ func (a *api) createGame(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, createGameResponse{ID: g.ID, Secret: secret})
+}
+
+type gameCredentials struct {
+	GameID     string `json:"game_id"`
+	GameSecret string `json:"game_secret"`
+}
+
+type verifyGameResponse struct {
+	ID     string       `json:"id"`
+	Status rules.Status `json:"status"`
+	// HostDisplayName is nil if the host's player has been deleted.
+	HostDisplayName *string `json:"host_display_name"`
+}
+
+// verifyGame checks a game's credentials without needing a player. Unlike
+// verifyPlayer it is read-only and doesn't count as activity, so opening an
+// invite link can't keep an abandoned game alive.
+func (a *api) verifyGame(w http.ResponseWriter, r *http.Request) {
+	var req gameCredentials
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	g, err := a.store.GetGame(r.Context(), req.GameID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		a.internal(w, "load game", err)
+		return
+	}
+	if err != nil || !store.VerifySecret(req.GameSecret, g.SecretHash) {
+		writeError(w, http.StatusUnauthorized, "invalid_game_credentials", "invalid game credentials")
+		return
+	}
+	resp := verifyGameResponse{ID: g.ID, Status: g.Status}
+	if g.HostPlayerID != "" {
+		host, err := a.store.GetPlayer(r.Context(), g.HostPlayerID)
+		// The host can be deleted between the two reads.
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			a.internal(w, "load host", err)
+			return
+		}
+		if err == nil {
+			name := host.DisplayName()
+			resp.HostDisplayName = &name
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (a *api) healthz(w http.ResponseWriter, r *http.Request) {

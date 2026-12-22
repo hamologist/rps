@@ -186,6 +186,35 @@ Returns `201`:
 
 This doesn't attach the host to the game. They still need to send [`game::connect`](#gameconnect), like the guest.
 
+### `POST /games/verify`
+
+Checks a game's credentials without needing a player. For example, when someone opens an invite link, you can show who invited them, or that the link no longer works, before they pick a username.
+
+```json
+{ "game_id": "a03e9d1b-…", "game_secret": "Xh2PqLr0…" }
+```
+
+Returns `200`:
+
+```json
+{
+  "id": "a03e9d1b-…",
+  "status": "WAITING_FOR_GUEST_TO_JOIN",
+  "host_display_name": "alice#0007"
+}
+```
+
+| Field | Notes |
+|---|---|
+| `status` | Where the game is in its [lifecycle](#game-lifecycle). A new player can join only when this is `WAITING_FOR_GUEST_TO_JOIN` |
+| `host_display_name` | `null` if the host's player has expired |
+
+A full or closed game still returns `200`, because its credentials are valid. This doesn't reserve the guest seat, so [`game::connect`](#gameconnect) can still fail if someone else joins first. It also doesn't count as [activity](#expiry).
+
+| Status | Code | Cause |
+|---|---|---|
+| 401 | `invalid_game_credentials` | The secret is wrong, or the game doesn't exist or has expired |
+
 ### `GET /healthz`
 
 Returns `200` with `{ "status": "ok" }`, or `503` with code `unavailable` if the server can't reach its database.
@@ -428,7 +457,7 @@ To resume after losing a connection, open a new one, send `player::authenticate`
 
 ## Expiry
 
-Players and games are deleted after 24 hours without activity. For a player, activity means a successful `POST /players/verify`, `POST /games` or any WebSocket action. For a game, it means any successful `game::` action by either player. **An open connection doesn't count as activity**, so an idle player can expire while connected.
+Players and games are deleted after 24 hours without activity. For a player, activity means a successful `POST /players/verify`, `POST /games` or any WebSocket action. For a game, it means any successful `game::` action by either player. `POST /games/verify` doesn't count as activity for the game or its host. **An open connection doesn't count as activity**, so an idle player can expire while connected.
 
 - **When a player expires**, their open games are closed and their connection ends with code `4002`. Opponents who are connected receive `game::closed` with reason `player_expired`.
 - **When a game expires**, connections attached to it end with code `4003`, without a `game::closed` event.
