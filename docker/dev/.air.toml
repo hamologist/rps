@@ -2,7 +2,9 @@ root = "."
 tmp_dir = "tmp"
 
 [build]
-  cmd = "go build -o ./tmp/rps-backend ./cmd/rps-backend"
+  # The bind-mounted repo belongs to the host user, not the container root, so git
+  # refuses to read it and VCS stamping would fail the build.
+  cmd = "go build -buildvcs=false -o ./tmp/rps-backend ./cmd/rps-backend"
   bin = "./tmp/rps-backend"
   include_ext = ["go", "sql"]
   exclude_dir = ["tmp", "docker", ".git", ".claude"]
