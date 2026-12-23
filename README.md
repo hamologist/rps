@@ -21,14 +21,20 @@ All settings are in `cloudflare.config.ts`.
 
 ## Deployment
 
-Every merge to `main` is deployed by [GitHub Actions](.github/workflows/build.yml) once its tests pass: first the changes to the database, then the Worker. If a deploy fails, the previous version stays up, and the run can be started again from the Actions tab.
+[Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/), Cloudflare's own CI, is connected to this repository:
 
-It needs two repository secrets:
+- **Every merge to `main` is deployed** once the type checks and tests pass: first the changes to the database, then the Worker. If a build fails, the previous version stays up.
+- **Every other branch gets a preview**, a separate copy of the game at its own address, which Cloudflare posts on the pull request. All previews share one database, and it isn't the real one.
 
-| Secret | Value |
+Its settings are in the Cloudflare dashboard, under the Worker's Settings > Build:
+
+| Setting | Value |
 |---|---|
-| `CLOUDFLARE_API_TOKEN` | An [account API token](https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tokens/) that can edit Workers Scripts, Workers Routes and D1 |
-| `CLOUDFLARE_ACCOUNT_ID` | The ID of the Cloudflare account |
+| Build command | `npm run typecheck && npm test` |
+| Deploy command | `npm run deploy` |
+| Preview build command | None, because GitHub already tests pull requests |
+| Preview command | `npm run deploy:preview` |
+| API token | Needs D1 edit access, which the tokens that Cloudflare creates for builds don't have |
 
 To deploy from your own computer instead:
 
@@ -41,7 +47,7 @@ The game is at https://rps.hamologist.com. The deploy can't take over an address
 
 The Worker and its database are still called `rps-backend` on Cloudflare, from before this repository had an app. Renaming the Worker would create a second one next to it.
 
-To deploy to an account of your own, create a database with `npx cf d1 create --name rps` and put its ID in `cloudflare.config.ts` and `package.json`.
+To deploy to an account of your own, create a database with `npx cf d1 create --name rps` and another for previews, and put their IDs in `cloudflare.config.ts` and `package.json`.
 
 `GET /api/healthz` returns `200` when the server and its database are working. Logs are in the Cloudflare dashboard, under the Worker's Observability tab.
 
