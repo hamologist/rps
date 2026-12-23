@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "cf d1 migrations apply 715a8860-943f-4436-a1bd-b2e02914b656 --local && cf dev --port 8080",
     "deploy": "cf d1 migrations apply 715a8860-943f-4436-a1bd-b2e02914b656 && cf deploy",
+    "deploy:preview": "cf d1 migrations apply d11b492a-2896-4450-a1d0-77453f1fd8f3 && cf previews deploy",
     "typecheck": "cf workers types && tsc && svelte-check --tsconfig app/tsconfig.json --fail-on-warnings",
     "test": "vitest run"
   },
