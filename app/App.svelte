@@ -95,21 +95,24 @@
     display: flex;
     flex-direction: column;
     min-height: 100dvh;
-    overflow-x: clip; /* the arms go past the edges */
   }
   .both {
-    background: linear-gradient(to right, var(--light-blue) 50%, var(--light-orange) 50%);
+    --ground: linear-gradient(to right, var(--light-blue) 50%, var(--light-orange) 50%);
+    background: linear-gradient(to right, var(--side-blue) 50%, var(--side-orange) 50%);
   }
   .my-win, .their-win {
     --score: #fff;
     color: #fff;
   }
   .my-win {
-    background: var(--blue);
+    --ground: var(--blue);
+    background: var(--dark-blue);
   }
   .their-win {
-    background: var(--orange);
+    --ground: var(--orange);
+    background: var(--dark-orange);
   }
+
   .banner {
     padding: 12px 20px;
     background: #fef3c7;
@@ -125,6 +128,15 @@
     display: flex;
     flex: 1;
     flex-direction: column;
+    background: var(--ground);
+    overflow-x: clip; /* the arms go past the edges */
+  }
+  /* A stage with darker sides, or the arms would be very long. */
+  @media (width >= 100rem) {
+    .body {
+      width: 80rem;
+      margin: 0 auto;
+    }
   }
   header {
     padding: 8px 16px;

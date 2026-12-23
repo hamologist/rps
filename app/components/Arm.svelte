@@ -1,4 +1,4 @@
-<!-- A player's arm, reaching in from their side of the page. `--u` is the size of
+<!-- A player's arm, reaching in from their side of the page or stage. `--u` is the size of
 one art pixel, and must be a whole number of pixels to keep them even. -->
 <script lang="ts">
   import type { Move } from '../client.ts';
