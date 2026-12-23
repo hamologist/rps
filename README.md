@@ -1,8 +1,8 @@
-# rps-backend
+# rps
 
-A Rock-Paper-Scissors game server that runs on [Cloudflare Workers](https://developers.cloudflare.com/workers/). Players pick a username, share a game with a friend, and play over a WebSocket, with no accounts or sign-up.
+Rock Paper Scissors for two friends in real time. Players pick a username, share a link and play, with no accounts or sign-up. It runs on [Cloudflare Workers](https://developers.cloudflare.com/workers/).
 
-**Building a client?** See the [API guide](docs/API.md), which starts with a complete working example.
+The app is written in [Svelte](https://svelte.dev/), and one Worker serves both it and the API. The [API guide](docs/API.md) describes how they talk to each other, and starts with a complete working client.
 
 ## Development
 
@@ -15,11 +15,9 @@ npm test
 npm run typecheck
 ```
 
-Create a player to check that it works:
+Open http://localhost:8080 and start a game, then open the invite link in another tab. Each tab is its own player.
 
-```sh
-curl -X POST localhost:8080/players -d '{"username":"alice"}'
-```
+All settings are in `cloudflare.config.ts`.
 
 ## Deployment
 
@@ -28,11 +26,13 @@ npx cf auth login   # once
 npm run deploy      # update the database, then the Worker
 ```
 
-This puts the server at `https://rps-backend.<your-subdomain>.workers.dev`. To deploy to an account of your own, create a database with `npx cf d1 create --name rps-backend` and put its ID in `cloudflare.config.ts` and `package.json`.
+The game is at https://rps.hamologist.com. If that address still points to another server, the deploy asks before taking it over. To use another address, change `domains` in `cloudflare.config.ts`.
 
-All settings are in `cloudflare.config.ts`. A website can use the server from a browser only if it is listed in `ALLOWED_ORIGINS`.
+The Worker and its database are still called `rps-backend` on Cloudflare, from before this repository had an app. Renaming the Worker would create a second one next to it.
 
-`GET /healthz` returns `200` when the server and its database are working. Logs are in the Cloudflare dashboard, under the Worker's Observability tab.
+To deploy to an account of your own, create a database with `npx cf d1 create --name rps` and put its ID in `cloudflare.config.ts` and `package.json`.
+
+`GET /api/healthz` returns `200` when the server and its database are working. Logs are in the Cloudflare dashboard, under the Worker's Observability tab.
 
 ## How it works
 
@@ -55,16 +55,24 @@ All settings are in `cloudflare.config.ts`. A website can use the server from a 
 
 | Path | Contents |
 |---|---|
-| `src/index.ts` | HTTP endpoints, and passing WebSockets to their game |
-| `src/game.ts` | The Durable Object: connections, actions, events and expiry |
-| `src/rules.ts` | The rules of the game, which know nothing about Cloudflare |
-| `src/players.ts` | Players in D1 |
-| `src/secrets.ts` | Creating and hashing secrets |
+| `app/App.svelte`, `app/components/` | The screens |
+| `app/game.svelte.ts` | Which screen to show, the countdown before a result, and everything a player can do |
+| `app/client.ts` | HTTP, the WebSocket and reconnecting |
+| `app/storage.ts` | What the browser remembers: the player, the game and an opened invite |
+| `app/wording.ts` | Names and sentences, including what screen readers hear |
+| `app/hands.ts`, `app/hands/` | The art |
+| `server/index.ts` | HTTP endpoints, and passing WebSockets to their game |
+| `server/game.ts` | The Durable Object: connections, actions, events and expiry |
+| `server/rules.ts` | The rules of the game, which know nothing about Cloudflare |
+| `server/players.ts` | Players in D1 |
+| `server/secrets.ts` | Creating and hashing secrets |
 | `migrations/` | Changes to the D1 database, in order |
+
+The app shares most of its code with [tic-tac-toe](https://github.com/hamologist/tic-tac-toe), which started as a copy of this server.
 
 ### Using this for another game
 
-Copy the project, replace `rules.ts`, and change the actions and snapshot in `game.ts` to match. The rest of `game.ts` stays the same for anything where a few people share something live: authenticating, seats, reconnecting, sleeping and expiry. Three rules keep it working:
+Copy the project, replace `rules.ts`, and change the actions and snapshot in `game.ts` to match. The rest of `game.ts` stays the same for anything where a few people share something live: authenticating, seats, reconnecting, sleeping and expiry. In the app, `client.ts` and `storage.ts` stay nearly the same. Three rules keep the server working:
 
 - Save the state before you reply, and don't `await` between loading and saving it. Then two actions can never overlap.
 - Don't use `setInterval` or long timers, which stop the object from sleeping. Use its alarm.
