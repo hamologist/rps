@@ -1,4 +1,4 @@
-# Tests every change.
+# Tests every change, and deploys main.
 name: build
 
 on:
@@ -8,6 +8,10 @@ on:
 
 permissions:
   contents: read
+
+# One run at a time, so that an older change can't deploy over a newer one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
   test:
@@ -22,3 +26,19 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npx cf build
+
+  deploy:
+    needs: test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
