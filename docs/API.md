@@ -1,6 +1,6 @@
 # API guide
 
-How to build a client for the RPS backend. To run or configure a server, see the [README](../README.md).
+How the app talks to the Rock Paper Scissors server, and how to build another client. To run or configure a server, see the [README](../README.md).
 
 - [Quick start](#quick-start)
 - [Concepts](#concepts)
@@ -20,7 +20,7 @@ How to build a client for the RPS backend. To run or configure a server, see the
 You create players and games over HTTP, then play over a WebSocket. This script does all of it, playing one round as both players. [Start a server](../README.md#development) on port 8080, save the script as `play.mjs`, and run `node play.mjs` (Node.js 22 or newer, no packages needed).
 
 ```js
-const HTTP = "http://localhost:8080";
+const HTTP = "http://localhost:8080/api";
 const WS = "ws://localhost:8080/ws/";
 
 async function post(path, body) {
@@ -134,7 +134,7 @@ Any endpoint can return `429` with code `rate_limited` if you send [too many req
 
 An unknown path (`404`) or wrong method (`405`) returns plain text, not JSON.
 
-### `POST /players`
+### `POST /api/players`
 
 Creates a player.
 
@@ -162,7 +162,7 @@ Returns `201`:
 | 400 | `invalid_username` | The username is missing or breaks the rules above |
 | 409 | `username_exhausted` | All 10,000 discriminators for this username are in use |
 
-### `POST /players/verify`
+### `POST /api/players/verify`
 
 Checks saved player credentials, for example when your app starts. A successful check counts as [activity](#expiry), so it also keeps the player from expiring.
 
@@ -176,9 +176,9 @@ Returns `200` with the player's `id`, `discriminator` and `display_name`.
 |---|---|---|
 | 401 | `invalid_credentials` | The secret is wrong, or the player doesn't exist or has expired. Create a new player |
 
-### `POST /games`
+### `POST /api/games`
 
-Creates a game with the caller as host. The request body and the `401` error are the same as for `POST /players/verify`.
+Creates a game with the caller as host. The request body and the `401` error are the same as for `POST /api/players/verify`.
 
 Returns `201`:
 
@@ -190,7 +190,7 @@ Treat the `id` as an opaque string. It is 64 characters long.
 
 This doesn't attach the host to the game. They still need to send [`game::connect`](#gameconnect), like the guest.
 
-### `POST /games/verify`
+### `POST /api/games/verify`
 
 Checks a game's credentials without needing a player. For example, when someone opens an invite link, you can show who invited them, or that the link no longer works, before they pick a username.
 
@@ -219,13 +219,13 @@ A full or closed game still returns `200`, because its credentials are valid. Th
 |---|---|---|
 | 401 | `invalid_game_credentials` | The secret is wrong, or the game doesn't exist or has expired |
 
-### `GET /healthz`
+### `GET /api/healthz`
 
 Returns `200` with `{ "status": "ok" }`, or `503` with code `unavailable` if the server can't reach its database.
 
-### Browser clients
+### Other websites
 
-A page served from a different origin than the API can only use it if the server's `ALLOWED_ORIGINS` setting includes that origin. Otherwise the browser blocks HTTP responses, and the WebSocket handshake fails with `403`. Clients that send no `Origin` header, such as most non-browser clients, aren't restricted.
+The app is served from the same address as the API, so browsers let only the app use it. A page on another website can't read HTTP responses, and its WebSocket handshake fails with `403`. Clients that send no `Origin` header, such as most non-browser clients, aren't restricted.
 
 ## WebSocket protocol
 
@@ -461,7 +461,7 @@ To resume after losing a connection, open a new one to the same game, then send 
 
 ## Expiry
 
-Players and games are deleted after about 24 hours without activity. For a player, activity means a successful `POST /players/verify`, `POST /games` or any WebSocket action. For a game, it means any successful `game::` action by either player. `POST /games/verify` doesn't count as activity for the game or its host. **An open connection doesn't count as activity** either.
+Players and games are deleted after about 24 hours without activity. For a player, activity means a successful `POST /api/players/verify`, `POST /api/games` or any WebSocket action. For a game, it means any successful `game::` action by either player. `POST /api/games/verify` doesn't count as activity for the game or its host. **An open connection doesn't count as activity** either.
 
 - **When a player expires**, their credentials stop working, so they can't return to their games. The games aren't closed, and expire by themselves. A connection the player still has open ends with code `4002` the next time they use it.
 - **When a game expires**, its connections end with code `4003`, without a `game::closed` event.

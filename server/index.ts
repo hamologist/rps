@@ -18,7 +18,7 @@ class ApiError extends Error {
 type Handler = (request: Request, env: Env) => Promise<Response>;
 
 const routes: Record<string, { method: string; handle: Handler }> = {
-  '/players': {
+  '/api/players': {
     method: 'POST',
     async handle(request, env) {
       const [username] = await readStrings(request, 'username');
@@ -35,14 +35,14 @@ const routes: Record<string, { method: string; handle: Handler }> = {
     },
   },
 
-  '/players/verify': {
+  '/api/players/verify': {
     method: 'POST',
     async handle(request, env) {
       return Response.json(playerJson(await readPlayer(request, env)));
     },
   },
 
-  '/games': {
+  '/api/games': {
     method: 'POST',
     async handle(request, env) {
       const { id: playerId, displayName } = await readPlayer(request, env);
@@ -53,7 +53,7 @@ const routes: Record<string, { method: string; handle: Handler }> = {
     },
   },
 
-  '/games/verify': {
+  '/api/games/verify': {
     method: 'POST',
     async handle(request) {
       const [id, secret] = await readStrings(request, 'game_id', 'game_secret');
@@ -65,7 +65,7 @@ const routes: Record<string, { method: string; handle: Handler }> = {
     },
   },
 
-  '/healthz': {
+  '/api/healthz': {
     method: 'GET',
     async handle(_request, env) {
       try {
@@ -83,7 +83,6 @@ export default {
   async fetch(request, env): Promise<Response> {
     const url = new URL(request.url);
     const origin = request.headers.get('Origin');
-    const allowed = origin !== null && (origin === url.origin || env.ALLOWED_ORIGINS.includes(origin));
 
     const visitor = request.headers.get('CF-Connecting-IP') ?? '';
     const { success: withinLimit } = await env.RATE_LIMIT.limit({ key: visitor });
@@ -96,22 +95,16 @@ export default {
       if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
         return new Response('Expected a WebSocket', { status: 426 });
       }
-      if (origin !== null && !allowed) {
+      // Browsers let any website open a WebSocket, so check that it is ours.
+      if (origin !== null && origin !== url.origin) {
         return new Response('Origin not allowed', { status: 403 });
       }
       return findGame(gameId)?.fetch(request) ?? refuseWebSocket(CloseCode.GAME_NOT_FOUND, 'game not found');
     }
 
-    const response = withinLimit
-      ? await handleHttp(request, env, url.pathname)
+    return withinLimit
+      ? handleHttp(request, env, url.pathname)
       : errorJson(429, 'rate_limited', 'too many requests');
-    if (allowed) {
-      response.headers.set('Access-Control-Allow-Origin', origin);
-      response.headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-      response.headers.set('Access-Control-Allow-Headers', 'Content-Type');
-    }
-    response.headers.append('Vary', 'Origin');
-    return response;
   },
 
   async scheduled(_controller, env): Promise<void> {
@@ -123,9 +116,6 @@ async function handleHttp(request: Request, env: Env, path: string): Promise<Res
   const route = Object.hasOwn(routes, path) ? routes[path] : undefined;
   if (!route) {
     return new Response('Not found', { status: 404 });
-  }
-  if (request.method === 'OPTIONS') {
-    return new Response(null, { status: 204 });
   }
   if (request.method !== route.method) {
     return new Response('Method not allowed', { status: 405, headers: { Allow: route.method } });

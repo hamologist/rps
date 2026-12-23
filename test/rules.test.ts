@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   close, declineRematch, join, newState, parseMove, playMove, rematch, resolve, visibleMove, type State,
-} from '../src/rules.ts';
+} from '../server/rules.ts';
 
 const active = join(newState());
 const complete = playMove(playMove(active, 'HOST', 'ROCK'), 'GUEST', 'SCISSORS');

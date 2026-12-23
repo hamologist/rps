@@ -1,10 +1,10 @@
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { env, exports } from 'cloudflare:workers';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { GAME_TTL } from '../src/game.ts';
-import { TOUCH_INTERVAL } from '../src/players.ts';
+import { GAME_TTL } from '../server/game.ts';
+import { TOUCH_INTERVAL } from '../server/players.ts';
 import {
-  Client, gameCredentials, gameStub, newGame, newPlayer, playerCredentials, post, request, type Credentials,
+  BASE, Client, gameCredentials, gameStub, newGame, newPlayer, playerCredentials, post, request, type Credentials,
 } from './helpers.ts';
 
 let alice: Credentials & { display_name: string };
@@ -116,7 +116,7 @@ describe('a game', () => {
     await guest.expectQuiet();
 
     expect(await (await Client.open(game.id)).closeCode()).toBe(4005);
-    const verified = await post('/games/verify', gameCredentials(game));
+    const verified = await post('/api/games/verify', gameCredentials(game));
     expect(await verified.json()).toMatchObject({ status: 'CLOSED' });
   });
 
@@ -191,7 +191,7 @@ describe('connections', () => {
     const open = (origin: string) =>
       request(`/ws/${game.id}`, { headers: { Upgrade: 'websocket', Origin: origin } });
     expect((await open('https://evil.example')).status).toBe(403);
-    const response = await open('https://hamologist.com');
+    const response = await open(BASE);
     expect(response.status).toBe(101);
     response.webSocket!.accept();
     response.webSocket!.close();
@@ -264,7 +264,7 @@ describe('expiry', () => {
     expect(await guest.closeCode()).toBe(4003);
     await guest.expectQuiet();
 
-    expect((await post('/games/verify', gameCredentials(game))).status).toBe(401);
+    expect((await post('/api/games/verify', gameCredentials(game))).status).toBe(401);
     expect(await (await Client.open(game.id)).closeCode()).toBe(4006);
     await runInDurableObject(gameStub(game), async (_, { storage }) => {
       expect([...storage.kv.list()]).toEqual([]);

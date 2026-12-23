@@ -1,0 +1,82 @@
+:root {
+  --blue: #1d4ed8;
+  --orange: #c2410c;
+  --light-blue: #dbeafe;
+  --light-orange: #ffedd5;
+  --blue-sleeve: #3b82f6;
+  --orange-sleeve: #fb923c;
+  --ink: #171717;
+  --muted: #525252;
+  --display: 'Lilita One', ui-sans-serif, system-ui, sans-serif;
+
+  font-family: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+  color: var(--ink);
+  -webkit-text-size-adjust: 100%;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+body, h1, p {
+  margin: 0;
+}
+
+h1 {
+  font-family: var(--display);
+  font-weight: 400;
+  line-height: 1.12;
+  text-align: center;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+/* Headings only take focus to announce a new screen. */
+h1:focus {
+  outline: none;
+}
+
+button, input {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 3px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.card {
+  border-radius: 12px;
+  background: #fff;
+  color: var(--ink);
+}
+
+.intro {
+  margin-top: 8px;
+  font-size: 17px;
+  line-height: 26px;
+  color: var(--muted);
+  text-align: center;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+
+.field {
+  width: 100%;
+  height: 50px;
+  padding: 0 15px;
+  border: 1px solid #737373;
+  border-radius: 6px;
+  background: #fff;
+  font-size: 17px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

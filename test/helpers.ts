@@ -23,7 +23,7 @@ export function post(path: string, body: unknown, headers?: HeadersInit): Promis
 }
 
 export async function newPlayer(username: string): Promise<Credentials & { display_name: string }> {
-  const response = await post('/players', { username });
+  const response = await post('/api/players', { username });
   expect(response.status).toBe(201);
   return response.json();
 }
@@ -32,7 +32,7 @@ export const playerCredentials = ({ id, secret }: Credentials) => ({ player_id: 
 export const gameCredentials = ({ id, secret }: Credentials) => ({ game_id: id, game_secret: secret });
 
 export async function newGame(host: Credentials): Promise<Credentials> {
-  const response = await post('/games', playerCredentials(host));
+  const response = await post('/api/games', playerCredentials(host));
   expect(response.status).toBe(201);
   return response.json();
 }
