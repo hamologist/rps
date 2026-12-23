@@ -16,7 +16,8 @@ export default defineConfig(({ isPreview }) => ({
     exports: {
       RpsGame: exports.durableObject({ storage: 'sqlite' }),
     },
-    triggers: [triggers.scheduled({ schedule: '0 * * * *' })],
+    // Previews can't have a schedule.
+    triggers: isPreview ? [] : [triggers.scheduled({ schedule: '0 * * * *' })],
     env: {
       // Previews share a database of their own, so they can't touch real players.
       DB: bindings.d1({ id: isPreview ? 'd11b492a-2896-4450-a1d0-77453f1fd8f3' : '715a8860-943f-4436-a1bd-b2e02914b656' }),
