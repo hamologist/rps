@@ -26,7 +26,7 @@ npx cf auth login   # once
 npm run deploy      # update the database, then the Worker
 ```
 
-The game is at https://rps.hamologist.com. If that address still points to another server, the deploy asks before taking it over. To use another address, change `domains` in `cloudflare.config.ts`.
+The game is at https://rps.hamologist.com. The deploy can't take over an address that already has a DNS record, so delete that record first. To use another address, change `domains` in `cloudflare.config.ts`.
 
 The Worker and its database are still called `rps-backend` on Cloudflare, from before this repository had an app. Renaming the Worker would create a second one next to it.
 
