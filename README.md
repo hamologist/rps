@@ -21,6 +21,17 @@ All settings are in `cloudflare.config.ts`.
 
 ## Deployment
 
+Every merge to `main` is deployed by [GitHub Actions](.github/workflows/build.yml) once its tests pass: first the changes to the database, then the Worker. If a deploy fails, the previous version stays up, and the run can be started again from the Actions tab.
+
+It needs two repository secrets:
+
+| Secret | Value |
+|---|---|
+| `CLOUDFLARE_API_TOKEN` | An [account API token](https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tokens/) that can edit Workers Scripts, Workers Routes and D1 |
+| `CLOUDFLARE_ACCOUNT_ID` | The ID of the Cloudflare account |
+
+To deploy from your own computer instead:
+
 ```sh
 npx cf auth login   # once
 npm run deploy      # update the database, then the Worker
